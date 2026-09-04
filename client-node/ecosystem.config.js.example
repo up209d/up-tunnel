@@ -1,0 +1,31 @@
+module.exports = {
+  apps: [
+    {
+      name: "uptunnel-client",
+      script: "/bin/bash",
+      args: ["-c", "node dist/cli.js tcp 22 --remote-port 20022"],
+      cwd: __dirname,
+
+      // Environment variables
+      env: {
+        NODE_ENV: "production",
+        // UPTUNNEL_SERVER: "wss://tunnel.example.com/control",
+        // UPTUNNEL_TOKEN: "your-secret-token",
+        // UPTUNNEL_NAME: "pi4",
+      },
+
+      // Process management
+      instances: 1,
+      autorestart: true,
+      watch: false,
+      max_restarts: 10,
+      restart_delay: 3000,
+
+      // Logging
+      time: true,
+      error_file: "./logs/pm2-error.log",
+      out_file: "./logs/pm2-out.log",
+      merge_logs: true,
+    },
+  ],
+};
