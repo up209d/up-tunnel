@@ -35,6 +35,16 @@ export interface AgentConfig {
    * DEFAULT_PING_TIMEOUT_MS.
    */
   pingTimeoutMs?: number;
+  /**
+   * Last resort, after the reconnect loop and the tunnel retries. If the agent goes
+   * this long without a healthy session — connected, with every tunnel registered
+   * or refused for good — it gives up on its own state. With `onStall` set, that
+   * hook decides what happens (the CLI exits so its supervisor restarts it);
+   * without one the agent drops the session and starts over in-process.
+   * 0 or omitted disables it.
+   */
+  stallTimeoutMs?: number;
+  onStall?: (unhealthyMs: number) => void;
 }
 
 export class ConfigError extends Error {}
@@ -57,6 +67,25 @@ export function pingFromEnv(env: NodeJS.ProcessEnv = process.env): {
     pingIntervalMs: seconds(env, "UPTUNNEL_PING_INTERVAL", DEFAULT_PING_INTERVAL_MS),
     pingTimeoutMs: seconds(env, "UPTUNNEL_PING_TIMEOUT", DEFAULT_PING_TIMEOUT_MS),
   };
+}
+
+export const DEFAULT_STALL_TIMEOUT_MS = 10 * 60_000;
+
+/**
+ * True when something will restart us after we exit: pm2 sets `pm_id`, systemd
+ * sets `INVOCATION_ID`. The stall check exits the process, which only helps when
+ * a supervisor brings it back; run by hand, it would just leave you with nothing.
+ */
+export function supervised(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.pm_id !== undefined || env.INVOCATION_ID !== undefined;
+}
+
+/**
+ * Reads UPTUNNEL_STALL_TIMEOUT in seconds. Unset means 10 minutes under a
+ * supervisor and off otherwise; 0 turns it off everywhere.
+ */
+export function stallTimeoutFromEnv(env: NodeJS.ProcessEnv = process.env): number {
+  return seconds(env, "UPTUNNEL_STALL_TIMEOUT", supervised(env) ? DEFAULT_STALL_TIMEOUT_MS : 0);
 }
 
 function seconds(env: NodeJS.ProcessEnv, name: string, fallbackMs: number): number {

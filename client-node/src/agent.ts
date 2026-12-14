@@ -37,6 +37,16 @@ const RECONNECT_MAX_MS = 60_000;
  */
 const STABLE_SESSION_MS = 30_000;
 
+/**
+ * Refusals that mean "held by someone else right now", not "never allowed". The usual
+ * holder is our own previous session, which the server has not reaped yet; it frees
+ * the name within a heartbeat or two, so these are worth asking for again. Every other
+ * code (forbidden, bad_request, too_many_tunnels) is a config problem and is not retried.
+ */
+const RETRYABLE_TUNNEL_ERRORS = new Set(["subdomain_taken", "port_taken", "no_ports_available"]);
+export const TUNNEL_RETRY_MIN_MS = 1_000;
+const TUNNEL_RETRY_MAX_MS = 30_000;
+
 const WS_MAX_BUFFERED = 8 * 1024 * 1024;
 const CONGESTION_POLL_MS = 25;
 
@@ -50,6 +60,13 @@ export class Agent implements StreamPeer {
   private readonly tunnels = new Map<string, TunnelSpec>();
   /** reqId -> spec, pending a TUNNEL_OK or ERROR reply. */
   private readonly pending = new Map<string, TunnelSpec>();
+  /** reqId -> delay before the next re-request of a refused tunnel, this session only. */
+  private readonly retryDelays = new Map<string, number>();
+  private readonly retryTimers = new Set<NodeJS.Timeout>();
+  /** reqIds the server refused for good this session (forbidden, bad_request, ...). */
+  private readonly refused = new Set<string>();
+  private sessionUp = false;
+  private lastHealthyAt = Date.now();
   private window = 256 * 1024;
   private congested = false;
   private congestionTimer: NodeJS.Timeout | null = null;
@@ -60,6 +77,64 @@ export class Agent implements StreamPeer {
   // ---- lifecycle ------------------------------------------------------------
 
   async runForever(): Promise<void> {
+    const stallCheck = this.startStallCheck();
+    try {
+      await this.reconnectLoop();
+    } finally {
+      if (stallCheck) clearInterval(stallCheck);
+    }
+  }
+
+  /**
+   * Healthy means there is nothing left for the agent to do on its own: a session is
+   * up and every tunnel is either registered or refused for a reason retrying can't fix.
+   * A permanently refused tunnel counts as settled — restarting would not change the
+   * server's answer, and counting it would turn one bad config line into a restart loop.
+   */
+  private isHealthy(): boolean {
+    return this.sessionUp && this.tunnels.size + this.refused.size >= this.cfg.tunnels.length;
+  }
+
+  /**
+   * The reconnect loop and the tunnel retries cover every failure we have seen. This is
+   * for the ones we haven't: some state that never recovers on its own, the kind that
+   * otherwise ends with someone rebooting the machine. It is the counterpart of the
+   * Pico's stall watchdog, minus the hardware.
+   */
+  private startStallCheck(): NodeJS.Timeout | null {
+    const limit = this.cfg.stallTimeoutMs ?? 0;
+    if (limit <= 0) return null;
+
+    this.lastHealthyAt = Date.now();
+    const timer = setInterval(() => {
+      const now = Date.now();
+      if (this.isHealthy()) {
+        this.lastHealthyAt = now;
+        return;
+      }
+      const unhealthyMs = now - this.lastHealthyAt;
+      if (unhealthyMs < limit) return;
+
+      log.error(`no healthy session for ${Math.round(unhealthyMs / 1000)}s, starting over`);
+      health("stalled", {
+        unhealthySec: Math.round(unhealthyMs / 1000),
+        sessionUp: this.sessionUp,
+        tunnelsUp: this.tunnels.size,
+        tunnelsWanted: this.cfg.tunnels.length,
+      });
+      // Restart the clock so the in-process fallback doesn't fire on every tick.
+      this.lastHealthyAt = now;
+      if (this.cfg.onStall) {
+        this.cfg.onStall(unhealthyMs);
+      } else {
+        this.ws?.terminate();
+      }
+    }, Math.min(15_000, Math.max(1_000, Math.floor(limit / 4))));
+    timer.unref();
+    return timer;
+  }
+
+  private async reconnectLoop(): Promise<void> {
     let delay = RECONNECT_MIN_MS;
 
     while (!this.stopping) {
@@ -179,7 +254,11 @@ export class Agent implements StreamPeer {
             log.warn(`bad frame from server: ${err.message}`);
             return;
           }
-          throw err;
+          // Thrown from an event handler, this would escape runForever() and kill the
+          // process — no reconnect at all. Drop the session and let the loop retry.
+          log.error(`failed to decode a frame: ${(err as Error).message}`);
+          ws.terminate();
+          return;
         }
 
         if (!handshook) {
@@ -190,6 +269,7 @@ export class Agent implements StreamPeer {
             return;
           }
           handshook = true;
+          this.sessionUp = true;
           if (handshakeTimer) clearTimeout(handshakeTimer);
 
           this.registerTunnels();
@@ -219,7 +299,12 @@ export class Agent implements StreamPeer {
           return;
         }
 
-        this.handleFrame(frame);
+        try {
+          this.handleFrame(frame);
+        } catch (err) {
+          log.error(`error handling ${FRAME_NAMES[frame.type] ?? frame.type}: ${(err as Error).message}`);
+          ws.terminate();
+        }
       });
 
       ws.on("close", (code) => {
@@ -260,18 +345,39 @@ export class Agent implements StreamPeer {
   }
 
   private registerTunnels(): void {
-    this.cfg.tunnels.forEach((spec, i) => {
-      const reqId = String(i);
-      this.pending.set(reqId, spec);
-      const body: Record<string, unknown> = {
-        reqId,
-        kind: spec.kind,
-        target: { host: spec.targetHost, port: spec.targetPort },
-      };
-      if (spec.kind === "http") body.subdomain = spec.subdomain;
-      else if (spec.remotePort) body.remotePort = spec.remotePort;
-      this.send(encodeControl(FrameType.OpenTunnel, body));
-    });
+    this.cfg.tunnels.forEach((spec, i) => this.requestTunnel(String(i), spec));
+  }
+
+  private requestTunnel(reqId: string, spec: TunnelSpec): void {
+    this.pending.set(reqId, spec);
+    const body: Record<string, unknown> = {
+      reqId,
+      kind: spec.kind,
+      target: { host: spec.targetHost, port: spec.targetPort },
+    };
+    if (spec.kind === "http") body.subdomain = spec.subdomain;
+    else if (spec.remotePort) body.remotePort = spec.remotePort;
+    this.send(encodeControl(FrameType.OpenTunnel, body));
+  }
+
+  /**
+   * Without this, a refused tunnel stays refused for the life of the session: the
+   * agent looks connected, the server shows it online, and nothing routes until
+   * someone restarts it. That is what a reconnect racing its own stale session did.
+   */
+  private scheduleTunnelRetry(reqId: string, spec: TunnelSpec, code: string): void {
+    const delay = this.retryDelays.get(reqId) ?? TUNNEL_RETRY_MIN_MS;
+    this.retryDelays.set(reqId, Math.min(delay * 2, TUNNEL_RETRY_MAX_MS));
+    log.warn(`${spec.name}: retrying in ${(delay / 1000).toFixed(0)}s`);
+    health("tunnel refused, retrying", { tunnel: spec.name, code, retrySec: delay / 1000 });
+
+    const timer = setTimeout(() => {
+      this.retryTimers.delete(timer);
+      // The session may have ended meanwhile; the next one registers everything anyway.
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      this.requestTunnel(reqId, spec);
+    }, delay);
+    this.retryTimers.add(timer);
   }
 
   // ---- frames ---------------------------------------------------------------
@@ -330,6 +436,8 @@ export class Agent implements StreamPeer {
     const spec = this.pending.get(reqId);
     this.pending.delete(reqId);
 
+    this.retryDelays.delete(reqId);
+
     const tunnelId = String(body.tunnelId ?? "");
     if (spec && tunnelId) this.tunnels.set(tunnelId, spec);
 
@@ -343,7 +451,11 @@ export class Agent implements StreamPeer {
     const spec = this.pending.get(reqId);
     this.pending.delete(reqId);
     const label = spec?.name ?? "server";
-    log.error(`${label}: ${body.message ?? ""} (${body.code ?? "error"})`);
+    const code = String(body.code ?? "error");
+    log.error(`${label}: ${body.message ?? ""} (${code})`);
+    if (!spec) return;
+    if (RETRYABLE_TUNNEL_ERRORS.has(code)) this.scheduleTunnelRetry(reqId, spec, code);
+    else this.refused.add(reqId);
   }
 
   private onStreamOpen(streamId: number, meta: Record<string, unknown>): void {
@@ -404,6 +516,11 @@ export class Agent implements StreamPeer {
     this.streams.clear();
     this.tunnels.clear();
     this.pending.clear();
+    for (const timer of this.retryTimers) clearTimeout(timer);
+    this.retryTimers.clear();
+    this.retryDelays.clear();
+    this.refused.clear();
+    this.sessionUp = false;
     this.ws = null;
   }
 }

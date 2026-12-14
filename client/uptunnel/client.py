@@ -36,6 +36,13 @@ RECONNECT_MAX = 60.0
 # retried once a second forever, because every attempt technically "succeeded".
 STABLE_SESSION = 30.0
 
+# Refusals that mean "held by someone else right now", not "never allowed". The usual
+# holder is our own previous session that the server has not reaped yet, so these are
+# worth asking for again. Any other code is a config problem and is not retried.
+RETRYABLE_TUNNEL_ERRORS = frozenset({"subdomain_taken", "port_taken", "no_ports_available"})
+TUNNEL_RETRY_MIN = 1.0
+TUNNEL_RETRY_MAX = 30.0
+
 log = logging.getLogger("uptunnel")
 
 
@@ -261,6 +268,8 @@ class Agent:
         self._out: asyncio.Queue = asyncio.Queue()
         self._ws = None
         self._pending: dict = {}  # reqId -> TunnelSpec
+        self._retry_delays: dict = {}  # reqId -> seconds before the next re-request
+        self._retry_handles: set = set()
 
     # ---- outbound serialisation --------------------------------------------
 
@@ -381,16 +390,39 @@ class Agent:
             sender = asyncio.create_task(self._sender(ws))
             try:
                 for i, spec in enumerate(self.cfg.tunnels):
-                    req_id = str(i)
-                    self._pending[req_id] = spec
-                    self.send(p.control(p.OPEN_TUNNEL, _open_body(req_id, spec)))
+                    self._request_tunnel(str(i), spec)
                 await self._read_loop(ws)
             finally:
                 sender.cancel()
+                for handle in self._retry_handles:
+                    handle.cancel()
+                self._retry_handles.clear()
+                self._retry_delays.clear()
                 for stream in list(self.streams.values()):
                     stream.finish(notify=False)
                 self.streams.clear()
                 self._ws = None
+
+    def _request_tunnel(self, req_id: str, spec: TunnelSpec) -> None:
+        self._pending[req_id] = spec
+        self.send(p.control(p.OPEN_TUNNEL, _open_body(req_id, spec)))
+
+    def _schedule_tunnel_retry(self, req_id: str, spec: TunnelSpec, code: str) -> None:
+        """Without this a refused tunnel stays refused for the whole session: the agent
+        looks connected and nothing routes until someone restarts it."""
+        delay = self._retry_delays.get(req_id, TUNNEL_RETRY_MIN)
+        self._retry_delays[req_id] = min(delay * 2, TUNNEL_RETRY_MAX)
+        log.warning("%s: retrying in %.0fs", spec.name, delay)
+        health("tunnel refused, retrying", tunnel=spec.name, code=code, retrySec=delay)
+
+        def fire() -> None:
+            self._retry_handles.discard(handle)
+            if self._ws is None:  # session ended; the next one registers everything
+                return
+            self._request_tunnel(req_id, spec)
+
+        handle = asyncio.get_running_loop().call_later(delay, fire)
+        self._retry_handles.add(handle)
 
     async def _read_loop(self, ws) -> None:
         async for raw in ws:
@@ -410,6 +442,7 @@ class Agent:
         if frame_type == p.TUNNEL_OK:
             req_id = str(body.get("reqId", ""))
             spec = self._pending.pop(req_id, None)
+            self._retry_delays.pop(req_id, None)
             tunnel_id = str(body.get("tunnelId", ""))
             if spec is not None and tunnel_id:
                 self.tunnels[tunnel_id] = spec
@@ -422,7 +455,10 @@ class Agent:
             req_id = str(body.get("reqId", ""))
             spec = self._pending.pop(req_id, None)
             label = spec.name if spec else "server"
-            log.error("%s: %s (%s)", label, body.get("message", ""), body.get("code", "error"))
+            code = str(body.get("code", "error"))
+            log.error("%s: %s (%s)", label, body.get("message", ""), code)
+            if spec is not None and code in RETRYABLE_TUNNEL_ERRORS:
+                self._schedule_tunnel_retry(req_id, spec, code)
         else:
             log.debug("ignoring control frame %s", p.NAMES.get(frame_type, frame_type))
 

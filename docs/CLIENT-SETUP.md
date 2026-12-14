@@ -244,6 +244,15 @@ between pings.
 |----------|---------|---------|
 | `UPTUNNEL_PING_INTERVAL` | 20 | seconds between pings to the server; 0 disables |
 | `UPTUNNEL_PING_TIMEOUT` | 20 | seconds a ping may go unanswered before reconnecting; 0 waits forever |
+| `UPTUNNEL_STALL_TIMEOUT` | 600 under pm2/systemd, else off | seconds without working tunnels before the process exits for its supervisor to restart; 0 disables |
+
+**Stall check (Node agent).** The last line of defence, after reconnects and tunnel
+retries: if the agent spends `UPTUNNEL_STALL_TIMEOUT` without a session that has all its
+tunnels up, it writes `stalled` to the health log and exits with status 1, and pm2 or
+systemd starts a fresh process. A tunnel the server refuses for good (`subdomain_forbidden`
+and the like) counts as settled, so one bad config line can't cause a restart loop. It is
+off when nothing supervises the process, because exiting would just leave you with no agent.
+During a long outage it will restart the process every 10 minutes, which is harmless.
 
 **Health log.** On by default: the agent records the connection lifecycle to `health.log`
 in the directory it runs from — connect, session up, heartbeat round trips, missed

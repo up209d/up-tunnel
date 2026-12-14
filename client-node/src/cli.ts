@@ -12,6 +12,7 @@ import {
   parseTarget,
   pingFromEnv,
   specsFromConfig,
+  stallTimeoutFromEnv,
   type AgentConfig,
   type TunnelSpec,
 } from "./config.js";
@@ -44,6 +45,9 @@ Environment
   UPTUNNEL_SERVER, UPTUNNEL_TOKEN, UPTUNNEL_NAME
   UPTUNNEL_PING_INTERVAL   keepalive period in seconds (default 20; 0 disables)
   UPTUNNEL_PING_TIMEOUT    seconds to wait for a pong before reconnecting (default 20; 0 waits)
+  UPTUNNEL_STALL_TIMEOUT   seconds without working tunnels before the process exits so
+                           pm2/systemd restart it (default 600 under pm2 or systemd,
+                           off otherwise; 0 disables)
   UPTUNNEL_HEALTH_LOG      health log path (default ./health.log; empty disables)
   UPTUNNEL_HEALTH_LOG_MAX_LINES  line ceiling for that file (default 1000)
 `;
@@ -196,6 +200,9 @@ async function resolveConfig(opts: Options, positionals: string[]): Promise<Agen
     tunnels,
     insecure: opts.insecure || raw.insecure === true,
     ...pingFromEnv(),
+    stallTimeoutMs: stallTimeoutFromEnv(),
+    // A fresh process is the only reset that also clears state we don't know about.
+    onStall: () => process.exit(1),
   };
 }
 

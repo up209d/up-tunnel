@@ -286,6 +286,10 @@ export class ControlPlane {
     session.lanPort = typeof body.lanPort === "number" && Number.isInteger(body.lanPort)
       && body.lanPort > 0 && body.lanPort < 65536 ? body.lanPort : null;
 
+    // Must happen before HELLO_OK: the agent re-registers its tunnels as soon as
+    // it sees it, and they have to be free by then.
+    this.evictPrevious(session);
+
     this.sessions.add(session);
     session.send(
       encodeControl(FrameType.HelloOk, {
@@ -316,6 +320,44 @@ export class ControlPlane {
       client: session.clientVersion,
     });
     return session;
+  }
+
+  /**
+   * A device that reconnects usually does so because its link died, and the
+   * server is typically the last to notice: with no RST through a black-holed
+   * NAT, the old socket looks alive until heartbeatMisses pings go unanswered
+   * (minutes). Until then the old session holds the device's subdomains and
+   * ports, and every tunnel the new session asks for is refused as taken.
+   *
+   * The new HELLO is proof the device has moved on, so the older session with
+   * the same token and name is dropped on the spot. Two machines sharing one
+   * token *and* one name would evict each other on every reconnect — give each
+   * device its own name.
+   */
+  private evictPrevious(fresh: AgentSession): void {
+    for (const old of [...this.sessions]) {
+      if (old === fresh || old.isClosed) continue;
+      if (old.token !== fresh.token || old.clientName !== fresh.clientName) continue;
+
+      log.warn("agent reconnected while its previous session was still open, replacing it", {
+        name: fresh.clientName,
+        previous: old.id,
+        replacement: fresh.id,
+        previousAddr: old.remoteAddr,
+        remoteAddr: fresh.remoteAddr,
+      });
+      health("agent superseded", {
+        name: fresh.clientName,
+        previousId: old.id,
+        replacementId: fresh.id,
+        previousAddr: old.remoteAddr,
+        remoteAddr: fresh.remoteAddr,
+        previousUptimeSec: Math.round((Date.now() - old.connectedAt) / 1000),
+        previousTunnels: old.tunnels.size,
+      });
+      this.sessions.delete(old);
+      old.evict();
+    }
   }
 
   private async openTunnel(agent: AgentSession, body: Record<string, unknown>): Promise<void> {

@@ -220,6 +220,17 @@ export class AgentSession implements StreamPeer {
     }
   }
 
+  /**
+   * Drop this session right now, without waiting on a peer that may never answer
+   * a close handshake, and release its tunnels before returning. Used when the
+   * same device reconnects while this (dead) session still holds its tunnels.
+   */
+  evict(): void {
+    if (this.closed) return;
+    this.ws.terminate();
+    this.destroy();
+  }
+
   /** Called once the WebSocket is gone: tear down streams and release tunnels. */
   destroy(): void {
     if (this.closed) return;

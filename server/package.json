@@ -12,6 +12,7 @@
     "start": "node dist/index.js",
     "dev": "node --env-file=.env --import tsx --watch src/index.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --import tsx --test test/*.test.ts",
     "start:prod": "npm install && npm run build && pm2 startOrRestart ecosystem.config.cjs --update-env"
   },
   "dependencies": {

@@ -176,6 +176,16 @@ on TCP timeouts. On reconnect an agent MUST re-send `HELLO` and re-register ever
 nothing about a previous session is remembered by the server. Streams are not resumable, so
 connections that were in flight are simply gone.
 
+A `HELLO` carrying the same token and `name` as a session the server still has open
+replaces that session: the server closes the old one and releases its tunnels before it
+sends `HELLO_OK`. This is what lets a device whose link died get its subdomains back
+straight away, instead of waiting minutes for the server's heartbeat to notice. It also
+means `name` must be unique per device among agents sharing a token.
+
+An agent SHOULD retry `OPEN_TUNNEL` after `subdomain_taken`, `port_taken` or
+`no_ports_available`, with backoff, for the life of the session. Those codes describe a
+holder that can go away; the other refusals do not, and are not worth retrying.
+
 ## Conformance vectors
 
 `tests/protocol-vectors.json` holds golden byte vectors — exact frame encodings, decoder

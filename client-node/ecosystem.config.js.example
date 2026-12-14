@@ -12,14 +12,19 @@ module.exports = {
         // UPTUNNEL_SERVER: "wss://tunnel.example.com/control",
         // UPTUNNEL_TOKEN: "your-secret-token",
         // UPTUNNEL_NAME: "pi4",
+        // Exit (and let pm2 restart us) after this many seconds without working
+        // tunnels. 600 is already the default under pm2; 0 turns it off.
+        // UPTUNNEL_STALL_TIMEOUT: "600",
       },
 
       // Process management
       instances: 1,
       autorestart: true,
       watch: false,
-      max_restarts: 10,
-      restart_delay: 3000,
+      // No max_restarts: once pm2 hits that cap it leaves the app stopped for good,
+      // which on an unattended device means "offline until someone reboots it".
+      // Back off instead (1s doubling, pm2 caps it at 15s) and keep trying forever.
+      exp_backoff_restart_delay: 1000,
 
       // Logging
       time: true,

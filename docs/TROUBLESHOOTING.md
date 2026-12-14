@@ -133,6 +133,14 @@ Another live agent already has it. Find who:
 curl -s localhost:8082/status | jq '.tunnels[] | select(.public | contains("mac"))'
 ```
 
+It is never your own device's previous session: when an agent says `HELLO` with the same
+token and name as a session that is still open, the server drops the old one first
+(`agent superseded` in the health log) so the reconnect gets its tunnels back. If two
+machines share a token, give each its own `name`, or they will keep evicting each other.
+
+The agents also retry `subdomain_taken`, `port_taken` and `no_ports_available` on their
+own (1s, doubling to 30s), so a refusal that clears by itself needs no restart.
+
 ### `subdomain_forbidden` / `port_forbidden`
 
 That token's grant in `tokens.json` doesn't cover what you asked for. Either widen
@@ -156,7 +164,8 @@ grep -v "agent pong" /var/log/uptunnel/health.log | tail -30
 |---|---|
 | `agent heartbeat lost, terminating` | the server gave up. Note `uptimeSec` and `misses`; if this repeats, raise `HEARTBEAT_MISSES` or `HEARTBEAT_MS` for that link. |
 | `agent disconnected` with a `code` | a clean close — the agent or the network ended it, and the agent should already be reconnecting. |
-| `subdomain taken` | a previous session of the **same device** has not been reaped yet. The device is authenticated but nothing routes to it. It clears within a heartbeat or two; if it does not, the old session is a zombie. |
+| `agent superseded` | the device reconnected while the server still had its old session open — normal after a dropped link. The old session was closed and its tunnels handed to the new one. Seen often between two different addresses, it means two machines share a token and name. |
+| `subdomain taken` | someone else holds the name: another device on a token with an overlapping grant. (Your own device's stale session is replaced on reconnect, see above.) |
 | `tunnel opened` with no matching `tunnel closed` | the subdomain is still registered — the 502 is not a routing problem, look at the agent's local target instead. |
 | nothing at all since the last `agent pong` | the server never noticed either. Check that the process is alive and that its own clock is sane. |
 
