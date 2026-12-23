@@ -93,7 +93,7 @@ def _specs_from_config(raw: dict) -> list:
             kind=kind,
             target_host=host,
             target_port=port,
-            subdomain=str(entry.get("subdomain", "")),
+            subdomain=str(entry.get("subdomain") or ""),
             remote_port=int(entry.get("remote_port", 0) or 0),
             rewrite_host=bool(entry.get("rewrite_host", False)),
         )
@@ -148,6 +148,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     tcp = sub.add_parser("tcp", help="expose a local TCP service on a public port")
     tcp.add_argument("target", help="local port or host:port")
+    tcp.add_argument(
+        "--subdomain",
+        default="",
+        help="public hostname to use with the port (default: the server's main domain)",
+    )
     tcp.add_argument("--remote-port", type=int, default=0, help="preferred public port")
 
     return parser
@@ -192,6 +197,7 @@ def resolve(args) -> AgentConfig:
                 kind="tcp",
                 target_host=host,
                 target_port=port,
+                subdomain=args.subdomain,
                 remote_port=args.remote_port,
             )
         ]

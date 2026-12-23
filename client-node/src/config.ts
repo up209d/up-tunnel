@@ -9,6 +9,7 @@ export interface TunnelSpec {
   kind: TunnelKind;
   targetHost: string;
   targetPort: number;
+  /** Required for http. Optional for tcp, where it names the public host beside the port. */
   subdomain?: string;
   remotePort?: number;
   /**

@@ -371,7 +371,8 @@ export class ControlPlane {
         ok.publicUrl = this.registry.publicUrl(tunnel);
       } else {
         ok.publicPort = tunnel.publicPort;
-        ok.publicHost = this.cfg.publicTcpHost;
+        ok.publicHost = this.registry.publicHost(tunnel);
+        if (tunnel.subdomain) ok.subdomain = tunnel.subdomain;
       }
       agent.send(encodeControl(FrameType.TunnelOk, ok));
     } catch (err) {

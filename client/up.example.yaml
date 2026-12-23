@@ -14,6 +14,8 @@ tunnels:
 
   - name: ssh
     kind: tcp
+    subdomain: mac      # optional: ssh -p 20022 you@mac.tun.example.com
+                        # without it: ssh -p 20022 you@tunnel.example.com
     remote_port: 20022  # omit to let the server pick from its range
     target: 22
 

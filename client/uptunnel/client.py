@@ -89,6 +89,7 @@ class TunnelSpec:
     kind: str  # "http" | "tcp"
     target_host: str
     target_port: int
+    # Required for http. Optional for tcp, where it names the public host beside the port.
     subdomain: str = ""
     remote_port: int = 0
     # Rewrite the Host header on the way to the local service. Dev servers such as Vite
@@ -504,9 +505,9 @@ def _open_body(req_id: str, spec: TunnelSpec) -> dict:
         "kind": spec.kind,
         "target": {"host": spec.target_host, "port": spec.target_port},
     }
-    if spec.kind == "http":
+    if spec.subdomain:
         body["subdomain"] = spec.subdomain
-    elif spec.remote_port:
+    if spec.kind == "tcp" and spec.remote_port:
         body["remotePort"] = spec.remote_port
     return body
 

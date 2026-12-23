@@ -19,6 +19,7 @@ Pi, whatever — a public HTTPS URL or a public TCP port, without touching your 
 ```bash
 uptunnel http 3000 --subdomain mac      # -> https://mac.tun.example.com
 uptunnel tcp 22 --remote-port 20022     # -> ssh -p 20022 you@tunnel.example.com
+uptunnel tcp 22 --remote-port 20022 --subdomain mac   # -> ssh -p 20022 you@mac.tun.example.com
 ```
 
 ## Documentation
@@ -28,6 +29,7 @@ uptunnel tcp 22 --remote-port 20022     # -> ssh -p 20022 you@tunnel.example.com
 | **[SERVER-SETUP.md](docs/SERVER-SETUP.md)** | Full remote install: DNS, security group, Node, systemd, nginx, wildcard TLS |
 | **[CLIENT-SETUP.md](docs/CLIENT-SETUP.md)** | Both agents, per-platform, config file, connection lifetime, run-as-a-service |
 | **[USAGE.md](docs/USAGE.md)** | Recipes: web apps, webhooks, SSH, MQTT, LAN access, monitoring |
+| **[EXAMPLES.md](docs/EXAMPLES.md)** | 15 worked scenarios: what to type, what you'll see, how it works, what failure looks like |
 | **[TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)** | Every error code and what to do about it |
 | **[PROTOCOL.md](docs/PROTOCOL.md)** | The wire protocol, for writing an agent in another language |
 

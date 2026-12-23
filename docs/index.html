@@ -584,6 +584,7 @@
       <li><a href="#client">Install a client</a></li>
       <li><a href="#lifetime">Staying connected</a></li>
       <li><a href="#recipes">Recipes</a></li>
+      <li><a href="#examples">Worked examples</a></li>
       <li><a href="#ops">Running it</a></li>
       <li><a href="#trouble">Troubleshooting</a></li>
       <li><a href="#reference">Reference</a></li>
@@ -646,7 +647,10 @@
             </table>
           </div>
           <p>The wildcard is the whole point — once it exists you can invent
-          <code>anything.tun.example.com</code> without ever touching DNS again.</p>
+          <code>anything.tun.example.com</code> without ever touching DNS again. It covers
+          TCP tunnels too, because a DNS record applies to every port. If your DNS provider can
+          proxy records (Cloudflare's orange cloud), turn that off for both, or the TCP ports
+          won't be reachable.</p>
 
           <div class="cmd" data-where="dns">
             <div class="cmd-head"><span class="loc">verify from anywhere</span><button class="copy">Copy</button></div>
@@ -821,7 +825,7 @@ LOG_FORMAT=json
 EOF
 chmod 600 ~/up-tunnel/server/.env</code></pre>
           </div>
-          <p>Two details worth understanding rather than copying blindly:</p>
+          <p>Three details worth understanding rather than copying blindly:</p>
           <ul>
             <li><code>CONTROL_HOST</code> and <code>HTTP_HOST</code> are <code>127.0.0.1</code>
             deliberately — only nginx talks to them, so they're never directly reachable from
@@ -829,6 +833,9 @@ chmod 600 ~/up-tunnel/server/.env</code></pre>
             <li><code>TCP_BIND_HOST</code> is <code>0.0.0.0</code> because those ports
             <em>are</em> the public entry points. nginx isn't involved in TCP tunnels at
             all.</li>
+            <li><code>PUBLIC_TCP_HOST</code> is only the hostname shown for TCP tunnels opened
+            without a subdomain. With <code>--subdomain mac</code>, the server shows
+            <code>mac.</code> plus <code>HTTP_DOMAIN</code> instead.</li>
           </ul>
         </div>
       </div>
@@ -1086,7 +1093,7 @@ uptunnel http 3000 --subdomain test</code></pre>
       <div class="cmd" data-where="device">
         <div class="cmd-head"><span class="loc">on your device</span><button class="copy">Copy</button></div>
 <pre><code>uptunnel http &lt;port|host:port&gt; --subdomain &lt;name&gt; [--rewrite-host]
-uptunnel tcp  &lt;port|host:port&gt; [--remote-port &lt;n&gt;]
+uptunnel tcp  &lt;port|host:port&gt; [--subdomain &lt;name&gt;] [--remote-port &lt;n&gt;]
 uptunnel [--config up.yaml]      <span class="c"># run every tunnel in the config</span></code></pre>
       </div>
       <div class="tw">
@@ -1096,7 +1103,7 @@ uptunnel [--config up.yaml]      <span class="c"># run every tunnel in the confi
             <tr><td><code>--server</code></td><td>Control URL, or set <code>UPTUNNEL_SERVER</code>.</td></tr>
             <tr><td><code>--token</code></td><td>This device's secret, or set <code>UPTUNNEL_TOKEN</code>.</td></tr>
             <tr><td><code>--name</code></td><td>Label in server logs. Defaults to the hostname.</td></tr>
-            <tr><td><code>--subdomain</code></td><td>Required for <code>http</code>. Becomes <code>NAME.tun.example.com</code>.</td></tr>
+            <tr><td><code>--subdomain</code></td><td>Becomes <code>NAME.tun.example.com</code>. Required for <code>http</code>; optional for <code>tcp</code>, which is then reached at <code>NAME.tun.example.com:PORT</code> instead of <code>tunnel.example.com:PORT</code>.</td></tr>
             <tr><td><code>--remote-port</code></td><td>Preferred public port for <code>tcp</code>. The server picks one if omitted.</td></tr>
             <tr><td><code>--rewrite-host</code></td><td>Rewrite <code>Host</code> to the local target. Vite, webpack and Angular need this.</td></tr>
             <tr><td><code>--insecure</code></td><td>Skip TLS verification. Self-signed certs only.</td></tr>
@@ -1127,6 +1134,7 @@ tunnels:
 
   - name: ssh
     kind: tcp
+    subdomain: mac        <span class="c"># optional -&gt; mac.tun.example.com:20022</span>
     remote_port: 20022    <span class="c"># omit to let the server pick</span>
     target: 22</code></pre>
       </div>
@@ -1275,13 +1283,31 @@ journalctl -u uptunnel-agent -f</code></pre>
           Remote-SSH all work over this.</p>
           <div class="cmd" data-where="device">
             <div class="cmd-head"><span class="loc">device</span><button class="copy">Copy</button></div>
-<pre><code>uptunnel tcp 22 --remote-port 20022</code></pre>
+<pre><code><span class="c"># on the main domain</span>
+uptunnel tcp 22 --remote-port 20022
+
+<span class="c"># or on its own subdomain</span>
+uptunnel tcp 22 --remote-port 20022 --subdomain pi</code></pre>
           </div>
           <div class="cmd">
             <div class="cmd-head"><span class="loc">from anywhere</span><button class="copy">Copy</button></div>
 <pre><code>ssh -p 20022 pi@tunnel.example.com
-scp -P 20022 file pi@tunnel.example.com:~/</code></pre>
+scp -P 20022 file pi@tunnel.example.com:~/
+
+<span class="c"># with --subdomain pi</span>
+ssh -p 20022 pi@pi.tun.example.com</code></pre>
           </div>
+          <p>You still need the port: SSH never tells the server which hostname was dialled, so
+          the port alone picks the tunnel. Two devices can't both use <code>20022</code>, and
+          <code>tunnel.example.com:20022</code> reaches the same tunnel, so the subdomain isn't
+          access control.</p>
+          <p><code>pi</code> can also serve a website at the same time, as long as both tunnels
+          use the same token. Put them in one config file; two separate agents on one device need
+          different <code>--name</code> values, or each will disconnect the other.</p>
+          <p><code>--subdomain</code> works for anything opened with <code>uptunnel tcp</code>,
+          such as MQTT, Postgres or Redis. The tunnel doesn't add or remove TLS on TCP, so if the
+          client verifies hostnames, the service's own certificate must cover
+          <code>pi.tun.example.com</code>. UDP isn't supported.</p>
         </div>
 
         <div class="recipe">
@@ -1318,8 +1344,43 @@ ssh -p 20022 -D 1080 pi@tunnel.example.com</code></pre>
           <div class="cmd" data-where="device">
             <div class="cmd-head"><span class="loc">device</span><button class="copy">Copy</button></div>
 <pre><code>uptunnel http 192.168.1.50:80 --subdomain nas
-uptunnel tcp 192.168.1.10:22 --remote-port 20023</code></pre>
+uptunnel tcp 192.168.1.10:22 --remote-port 20023
+
+<span class="c"># an HTTPS-only device: use tcp, not http</span>
+<span class="c"># -&gt; https://nas.tun.example.com:20043</span>
+uptunnel tcp 192.168.1.50:443 --remote-port 20043 --subdomain nas</code></pre>
           </div>
+          <p>To run several at once, use a config file:</p>
+          <div class="cmd" data-where="device">
+            <div class="cmd-head"><span class="loc">device · up.yaml</span><button class="copy">Copy</button></div>
+<pre><code>tunnels:
+  - name: nas-web
+    kind: http
+    subdomain: nas
+    target: "192.168.1.50:80"
+  - name: nas-ssh
+    kind: tcp
+    subdomain: nas
+    remote_port: 20024
+    target: "192.168.1.50:22"</code></pre>
+          </div>
+          <ul>
+            <li><strong>The agent's machine must be able to reach it.</strong> The service has to
+            listen on its LAN address, not just <code>127.0.0.1</code>, and its firewall must
+            allow the agent's machine. Test from there with
+            <code>nc -zv 192.168.1.50 80</code>.</li>
+            <li><strong>HTTPS targets need <code>tcp</code>.</strong> <code>uptunnel http</code>
+            sends plain HTTP to the target, so an HTTPS port such as 443 fails. Over
+            <code>tcp</code> the browser sees the device's own certificate, and warns unless it
+            covers that hostname.</li>
+            <li><strong>If the web server rejects the hostname</strong>, add
+            <code>--rewrite-host</code>.</li>
+            <li><strong>"LAN only" rules won't keep visitors out.</strong> The device sees every
+            connection as coming from the agent's machine, so make sure the service has its own
+            login.</li>
+            <li><strong>Give the device a fixed IP</strong> or a DHCP reservation, so the target
+            doesn't change.</li>
+          </ul>
         </div>
       </div>
 
@@ -1328,6 +1389,461 @@ uptunnel tcp 192.168.1.10:22 --remote-port 20023</code></pre>
       upgrades, Server-Sent Events, long-polling and chunked responses pass through untouched.
       <code>new WebSocket("wss://demo.tun.example.com/socket")</code> just works, and SSE events
       arrive as your server emits them rather than buffered to the end.</p>
+    </section>
+
+    <section id="examples">
+      <h2>Worked examples</h2>
+      <p class="lede">Complete scenarios: what to type, what you'll see, how it works, and what it
+      looks like when it goes wrong. Click one to open it.</p>
+<p>The examples assume:</p>
+<ul>
+<li><code>tunnel.example.com</code> is your main domain, and <code>tun.example.com</code> is your <code>HTTP_DOMAIN</code>.</li>
+<li>The agent is installed, and <code>UPTUNNEL_SERVER</code> and <code>UPTUNNEL_TOKEN</code> are set.</li>
+<li>The device's token allows the subdomain and port used. If it doesn't, you'll see
+<code>subdomain_forbidden</code> or <code>port_forbidden</code>; change the grant in the server's <code>tokens.json</code> and
+restart the server.</li>
+</ul>
+<p>Agent IDs, times and IP addresses will differ on your machine.</p>
+
+<details>
+<summary>1. Show a local website to someone</summary>
+<p><strong>Scenario.</strong> Your app runs at <code>http://localhost:3000</code> on your laptop. A colleague in another
+city wants to see it.</p>
+<div class="cmd" data-where="device">
+<div class="cmd-head"><span class="loc">on your laptop</span><button class="copy">Copy</button></div>
+<pre><code>uptunnel http 3000 --subdomain demo</code></pre>
+</div>
+<p><strong>What to expect.</strong> The agent connects, prints the public address, and keeps running:</p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">what you see</span><button class="copy">Copy</button></div>
+<pre><code>10:31:24 INFO  connecting to wss://tunnel.example.com/control
+10:31:24 INFO  connected as my-laptop (agent ag_a49b2300a741, window 256KiB)
+10:31:25 INFO  demo       https://demo.tun.example.com  -&gt;  127.0.0.1:3000</code></pre>
+</div>
+<p>Your colleague opens <code>https://demo.tun.example.com</code> and sees your app, with a valid certificate.
+Press Ctrl-C and the address stops working.</p>
+<p><strong>How it works.</strong></p>
+<ol>
+<li>Your laptop makes an outgoing connection to the server, so your router needs no changes.</li>
+<li>The browser connects to the server, where nginx handles HTTPS.</li>
+<li>The server reads the hostname, <code>demo</code>, and finds your laptop's tunnel.</li>
+<li>The request travels down the connection your laptop already opened, and the agent passes it to
+<code>127.0.0.1:3000</code>. The reply goes back the same way.</li>
+</ol>
+<p><strong>If it goes wrong.</strong> A page saying "No device is serving demo.tun.example.com right now" means
+the agent isn't running or its tunnel was refused. A plain nginx "502 Bad Gateway" page means the
+agent is connected but your app isn't answering, and the agent prints:</p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">what you see</span><button class="copy">Copy</button></div>
+<pre><code>10:31:28 WARN  stream 4: 127.0.0.1:3000: connect ECONNREFUSED 127.0.0.1:3000</code></pre>
+</div>
+</details>
+
+<details>
+<summary>2. Share a Vite, webpack or Angular dev server</summary>
+<p><strong>Scenario.</strong> Same as above, but your dev server on port 5173 answers "Invalid Host header",
+"Blocked request" or a blank page.</p>
+<div class="cmd" data-where="device">
+<div class="cmd-head"><span class="loc">on your laptop</span><button class="copy">Copy</button></div>
+<pre><code>uptunnel http 5173 --subdomain demo --rewrite-host</code></pre>
+</div>
+<p><strong>What to expect.</strong> The page loads normally at <code>https://demo.tun.example.com</code>.</p>
+<p><strong>How it works.</strong> Dev servers refuse hostnames they don't know. The flag changes only the <code>Host</code>
+header, just before the request reaches your dev server:</p>
+<div class="tw"><table>
+<thead><tr><th></th><th><code>Host</code> your dev server receives</th></tr></thead>
+<tbody>
+<tr><td>Without the flag</td><td><code>demo.tun.example.com</code></td></tr>
+<tr><td>With the flag</td><td><code>127.0.0.1:5173</code></td></tr>
+</tbody></table></div>
+<p><strong>If it goes wrong.</strong> If your app builds links or login redirects from the <code>Host</code> header, they
+will now point at <code>127.0.0.1:5173</code>. In that case leave the flag off and add
+<code>demo.tun.example.com</code> to the dev server's allowed hosts instead.</p>
+</details>
+
+<details>
+<summary>3. Receive webhooks on your laptop</summary>
+<p><strong>Scenario.</strong> You're building a Stripe or GitHub integration on port 4000. The provider has to
+reach your machine over public HTTPS.</p>
+<div class="cmd" data-where="device">
+<div class="cmd-head"><span class="loc">on your laptop</span><button class="copy">Copy</button></div>
+<pre><code>uptunnel http 4000 --subdomain hooks</code></pre>
+</div>
+<p>Register <code>https://hooks.tun.example.com/webhook</code> with the provider. Before relying on it, send
+yourself a test:</p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">from anywhere</span><button class="copy">Copy</button></div>
+<pre><code>curl -i https://hooks.tun.example.com/webhook -H 'content-type: application/json' -d '{"test":true}'</code></pre>
+</div>
+<p><strong>What to expect.</strong> Your app logs a <code>POST /webhook</code>, and <code>curl</code> shows whatever your app replied.</p>
+<p><strong>How it works.</strong> The body and headers arrive unchanged, so signature checks work. The address is
+the same every time you start the agent, so you register it once.</p>
+<p><strong>If it goes wrong.</strong> Webhooks sent while the agent is stopped get a 502. Nothing is queued by the
+tunnel; you depend on the provider retrying.</p>
+</details>
+
+<details>
+<summary>4. SSH into a Raspberry Pi at home</summary>
+<p><strong>Scenario.</strong> The Pi is behind your home router. You want to log in from a café without port
+forwarding.</p>
+<div class="cmd" data-where="device">
+<div class="cmd-head"><span class="loc">on the pi</span><button class="copy">Copy</button></div>
+<pre><code>uptunnel tcp 22 --remote-port 20022</code></pre>
+</div>
+<p><strong>What to expect.</strong></p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">what you see</span><button class="copy">Copy</button></div>
+<pre><code>10:31:25 INFO  tcp-22     tunnel.example.com:20022  -&gt;  127.0.0.1:22</code></pre>
+</div>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">from anywhere</span><button class="copy">Copy</button></div>
+<pre><code>ssh -p 20022 pi@tunnel.example.com</code></pre>
+</div>
+<p>The first time, SSH asks you to confirm the Pi's key. Then you get the Pi's normal login.</p>
+<p><strong>How it works.</strong> The server opens port 20022 for this tunnel. Whatever connects to it is passed
+to port 22 on the Pi. SSH encryption runs all the way from your laptop to the Pi, so the tunnel
+server can't read the session.</p>
+<p><strong>If it goes wrong.</strong></p>
+<div class="tw"><table>
+<thead><tr><th>You see</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td>The connection times out</td><td>The server's firewall or security group doesn't allow port 20022</td></tr>
+<tr><td><code>Connection refused</code></td><td>Nothing is listening on that port: the agent is stopped or the tunnel was refused</td></tr>
+<tr><td><code>Connection closed</code> straight away</td><td>The tunnel works, but SSH isn't running on the Pi</td></tr>
+<tr><td><code>REMOTE HOST IDENTIFICATION HAS CHANGED</code></td><td>Port 20022 used to lead to a different device. If that's expected, run <code>ssh-keygen -R '[tunnel.example.com]:20022'</code></td></tr>
+</tbody></table></div>
+<p>The port is open to the internet and will be probed. Use SSH keys and turn off password login. On
+the Pi, every tunnelled login appears to come from <code>127.0.0.1</code>, so tools that ban by IP address,
+such as fail2ban, can't tell attackers from you.</p>
+</details>
+
+<details>
+<summary>5. Give each SSH device its own hostname</summary>
+<p><strong>Scenario.</strong> You have a Pi and an office PC, and want names you can remember.</p>
+<div class="cmd" data-where="device">
+<div class="cmd-head"><span class="loc">on the pi</span><button class="copy">Copy</button></div>
+<pre><code>uptunnel tcp 22 --remote-port 20022 --subdomain pi</code></pre>
+</div>
+<div class="cmd" data-where="device">
+<div class="cmd-head"><span class="loc">on the office pc</span><button class="copy">Copy</button></div>
+<pre><code>uptunnel tcp 22 --remote-port 20023 --subdomain office</code></pre>
+</div>
+<p><strong>What to expect.</strong> Each agent prints its own hostname, for example:</p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">what you see</span><button class="copy">Copy</button></div>
+<pre><code>10:31:25 INFO  tcp-22     pi.tun.example.com:20022  -&gt;  127.0.0.1:22</code></pre>
+</div>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">from anywhere</span><button class="copy">Copy</button></div>
+<pre><code>ssh -p 20022 pi@pi.tun.example.com
+ssh -p 20023 me@office.tun.example.com</code></pre>
+</div>
+<p>To stop typing ports, add this to <code>~/.ssh/config</code> and just run <code>ssh pi</code>:</p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">what you see</span><button class="copy">Copy</button></div>
+<pre><code>Host pi
+    HostName pi.tun.example.com
+    Port 20022
+    User pi
+    ServerAliveInterval 30</code></pre>
+</div>
+<p><strong>How it works.</strong> All the hostnames lead to the same server, and SSH never says which one you
+typed. The port is what picks the device. So <code>office.tun.example.com:20022</code> reaches the Pi, not
+the office PC.</p>
+<p><strong>If it goes wrong.</strong> Using the same port for both devices is refused:</p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">what you see</span><button class="copy">Copy</button></div>
+<pre><code>10:31:26 ERROR tcp-22: port 20022 is already in use (port_taken)
+10:31:26 WARN  tcp-22: retrying in 1s</code></pre>
+</div>
+<p>Pick another port. If you leave out <code>--remote-port</code>, the server picks a free one, but it may
+change after a restart.</p>
+</details>
+
+<details>
+<summary>6. A website and SSH on one subdomain</summary>
+<p><strong>Scenario.</strong> The Pi runs a dashboard on port 8080. You want the dashboard and SSH both at
+<code>pi.tun.example.com</code>.</p>
+<div class="cmd" data-where="device">
+<div class="cmd-head"><span class="loc">on the pi · up.yaml</span><button class="copy">Copy</button></div>
+<pre><code>server: wss://tunnel.example.com/control
+token: the-secret-for-this-device
+name: pi
+
+tunnels:
+  - name: dashboard
+    kind: http
+    subdomain: pi
+    target: 8080
+  - name: ssh
+    kind: tcp
+    subdomain: pi
+    remote_port: 20022
+    target: 22</code></pre>
+</div>
+<div class="cmd" data-where="device">
+<div class="cmd-head"><span class="loc">on the pi</span><button class="copy">Copy</button></div>
+<pre><code>uptunnel</code></pre>
+</div>
+<p><strong>What to expect.</strong></p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">what you see</span><button class="copy">Copy</button></div>
+<pre><code>10:31:25 INFO  dashboard  https://pi.tun.example.com  -&gt;  127.0.0.1:8080
+10:31:25 INFO  ssh        pi.tun.example.com:20022  -&gt;  127.0.0.1:22</code></pre>
+</div>
+<p><strong>How it works.</strong> The two don't clash because they arrive on different ports: the website on 443,
+SSH on 20022. Both tunnels share one connection from the Pi.</p>
+<p><strong>If it goes wrong.</strong> Running two separate <code>uptunnel</code> commands on one device makes them disconnect
+each other over and over:</p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">what you see</span><button class="copy">Copy</button></div>
+<pre><code>10:31:30 WARN  server closed the connection
+10:31:30 INFO  reconnecting in 1s</code></pre>
+</div>
+<p>The server treats the same token and name as one device reconnecting. Use one config file as
+above, or give each command a different <code>--name</code>.</p>
+</details>
+
+<details>
+<summary>7. Share another PC on your LAN</summary>
+<p><strong>Scenario.</strong> Your PC is <code>192.168.1.100</code>. A second PC, <code>192.168.1.99</code>, has a web server on port
+8080 and SSH on port 22. You want both public, without installing anything on the second PC.</p>
+<p>First check that your PC can reach it:</p>
+<div class="cmd" data-where="device">
+<div class="cmd-head"><span class="loc">on 192.168.1.100</span><button class="copy">Copy</button></div>
+<pre><code>nc -zv 192.168.1.99 8080
+nc -zv 192.168.1.99 22</code></pre>
+</div>
+<p>Both should report success. Then create the config:</p>
+<div class="cmd" data-where="device">
+<div class="cmd-head"><span class="loc">on 192.168.1.100 · up.yaml</span><button class="copy">Copy</button></div>
+<pre><code>server: wss://tunnel.example.com/control
+token: the-secret-for-this-device
+
+tunnels:
+  - name: peer-web
+    kind: http
+    subdomain: peer
+    target: "192.168.1.99:8080"
+  - name: peer-ssh
+    kind: tcp
+    subdomain: peer
+    remote_port: 20024
+    target: "192.168.1.99:22"</code></pre>
+</div>
+<div class="cmd" data-where="device">
+<div class="cmd-head"><span class="loc">on 192.168.1.100</span><button class="copy">Copy</button></div>
+<pre><code>uptunnel</code></pre>
+</div>
+<p><strong>What to expect.</strong></p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">what you see</span><button class="copy">Copy</button></div>
+<pre><code>10:31:25 INFO  peer-web   https://peer.tun.example.com  -&gt;  192.168.1.99:8080
+10:31:25 INFO  peer-ssh   peer.tun.example.com:20024  -&gt;  192.168.1.99:22</code></pre>
+</div>
+<p><code>https://peer.tun.example.com</code> shows the second PC's website, and
+<code>ssh -p 20024 user@peer.tun.example.com</code> logs in to the second PC.</p>
+<p><strong>How it works.</strong> The agent opens a normal LAN connection to whatever address you give as the
+target. Your PC must stay on, because everything passes through it. The second PC sees each
+visitor as <code>192.168.1.100</code>, so a "LAN only" rule there won't keep them out. Make sure the service
+has its own login.</p>
+<p><strong>If it goes wrong.</strong> If <code>nc</code> fails, fix that first. Usually the service only listens on
+<code>127.0.0.1</code>, or the second PC's firewall blocks your PC. If it worked yesterday, the second PC may
+have a new IP address; give it a DHCP reservation in your router.</p>
+</details>
+
+<details>
+<summary>8. A LAN device that only speaks HTTPS</summary>
+<p><strong>Scenario.</strong> Your NAS at <code>192.168.1.50</code> has its admin page only on <code>https://192.168.1.50</code>, port
+443.</p>
+<p><code>uptunnel http</code> sends plain HTTP to the target, so it can't talk to an HTTPS port. Use <code>tcp</code>:</p>
+<div class="cmd" data-where="device">
+<div class="cmd-head"><span class="loc">on a pc in the same lan</span><button class="copy">Copy</button></div>
+<pre><code>uptunnel tcp 192.168.1.50:443 --remote-port 20043 --subdomain nas</code></pre>
+</div>
+<p><strong>What to expect.</strong> Open <code>https://nas.tun.example.com:20043</code>, including the port. The browser
+warns about the certificate, because it sees the NAS's own certificate and not your server's.
+Once you accept the warning, the admin page loads. <code>curl</code> reports the same thing:</p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">what you see</span><button class="copy">Copy</button></div>
+<pre><code>SSL certificate problem: self signed certificate</code></pre>
+</div>
+<p><strong>How it works.</strong> With <code>tcp</code> the encrypted bytes pass through untouched, so HTTPS runs from the
+browser to the NAS.</p>
+<p><strong>If it goes wrong.</strong> If you used <code>uptunnel http</code> by mistake, you'll get a 502, or a message like
+"The plain HTTP request was sent to HTTPS port". If the NAS also has a plain HTTP port, prefer
+<code>uptunnel http</code> with that one: you get a valid certificate and no port in the address.</p>
+</details>
+
+<details>
+<summary>9. Reach your whole home network through SSH</summary>
+<p><strong>Scenario.</strong> You want your router's admin page at <code>192.168.1.1</code> from outside, without making it
+public.</p>
+<p>Start the SSH tunnel from example 4 on the Pi. Then:</p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">from your laptop, anywhere</span><button class="copy">Copy</button></div>
+<pre><code>ssh -N -p 20022 -L 8080:192.168.1.1:80 pi@tunnel.example.com</code></pre>
+</div>
+<p><strong>What to expect.</strong> After you log in, the command prints nothing and keeps running. That's normal.
+Open <code>http://localhost:8080</code> and you see the router's page. Ctrl-C closes it.</p>
+<p><strong>How it works.</strong> SSH listens on port 8080 of your laptop and sends each connection to the Pi, and
+the Pi connects to <code>192.168.1.1:80</code>. Only someone who can log in to the Pi can do this, which makes
+it the safest choice for admin pages and databases.</p>
+<p><strong>If it goes wrong.</strong> <code>Address already in use</code> means something on your laptop already uses port
+8080. Change the first number, for example <code>-L 8090:192.168.1.1:80</code>.</p>
+</details>
+
+<details>
+<summary>10. Send MQTT messages from outside</summary>
+<p><strong>Scenario.</strong> A sensor on a mobile network has to publish to the Mosquitto broker on your Pi.</p>
+<div class="cmd" data-where="device">
+<div class="cmd-head"><span class="loc">on the pi</span><button class="copy">Copy</button></div>
+<pre><code>uptunnel tcp 1883 --remote-port 20083 --subdomain mqtt</code></pre>
+</div>
+<div class="cmd" data-where="device">
+<div class="cmd-head"><span class="loc">on the pi, in a second terminal: watch for messages</span><button class="copy">Copy</button></div>
+<pre><code>mosquitto_sub -h 127.0.0.1 -u sensor -P 'the-password' -t 'sensors/#' -v</code></pre>
+</div>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">from anywhere</span><button class="copy">Copy</button></div>
+<pre><code>mosquitto_pub -h mqtt.tun.example.com -p 20083 -u sensor -P 'the-password' -t sensors/temp -m 21.5</code></pre>
+</div>
+<p><strong>What to expect.</strong> The watching terminal prints:</p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">what you see</span><button class="copy">Copy</button></div>
+<pre><code>sensors/temp 21.5</code></pre>
+</div>
+<p><strong>How it works.</strong> The broker thinks the sensor is a local program. Devices use the public hostname
+and port 20083 instead of 1883.</p>
+<p><strong>If it goes wrong.</strong> <code>Connection Refused: not authorised</code> comes from the broker, so the tunnel is
+fine and the username or password is wrong. Always set a password: anyone can reach this port.
+Plain MQTT isn't encrypted between the sensor and your server, so use the broker's TLS port if the
+data or password matters.</p>
+</details>
+
+<details>
+<summary>11. Open a database for a short time</summary>
+<p><strong>Scenario.</strong> A teammate needs to run one query on the Postgres database on your laptop.</p>
+<div class="cmd" data-where="device">
+<div class="cmd-head"><span class="loc">on your laptop</span><button class="copy">Copy</button></div>
+<pre><code>uptunnel tcp 5432 --remote-port 20054 --subdomain db</code></pre>
+</div>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">from your teammate's machine</span><button class="copy">Copy</button></div>
+<pre><code>psql -h db.tun.example.com -p 20054 -U readonly mydb</code></pre>
+</div>
+<p><strong>What to expect.</strong> Postgres asks for the password and then shows the <code>mydb=&gt;</code> prompt. Press
+Ctrl-C on your laptop when they're done; the port closes and open sessions drop.</p>
+<p><strong>How it works.</strong> Postgres sees a connection from <code>127.0.0.1</code>. Check <code>pg_hba.conf</code> first: if local
+connections are set to <code>trust</code>, <strong>anyone on the internet gets in without a password</strong>.</p>
+<p><strong>If it goes wrong.</strong> <code>server closed the connection unexpectedly</code> usually means Postgres isn't
+running on your laptop. For anything longer than a quick look, use example 9 with
+<code>-L 5432:127.0.0.1:5432</code> instead.</p>
+</details>
+
+<details>
+<summary>12. WebSockets and live updates</summary>
+<p><strong>Scenario.</strong> Your chat app uses a WebSocket at <code>ws://localhost:3000/socket</code>.</p>
+<div class="cmd" data-where="device">
+<div class="cmd-head"><span class="loc">on your laptop</span><button class="copy">Copy</button></div>
+<pre><code>uptunnel http 3000 --subdomain chat</code></pre>
+</div>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">from anywhere</span><button class="copy">Copy</button></div>
+<pre><code>npx wscat -c wss://chat.tun.example.com/socket</code></pre>
+</div>
+<p><strong>What to expect.</strong> <code>wscat</code> prints <code>Connected</code>, and messages flow both ways. Server-Sent Events and
+streamed responses also arrive as they're sent, not all at the end.</p>
+<p><strong>How it works.</strong> After reading the hostname, the server passes the bytes straight through, so no
+extra setup is needed.</p>
+<p><strong>If it goes wrong.</strong> Use <code>wss://</code>, not <code>ws://</code>: browsers block <code>ws://</code> from an HTTPS page. If the
+page loads but the socket doesn't, check that your app isn't hard-coded to <code>localhost</code>.</p>
+</details>
+
+<details>
+<summary>13. Several devices that can't take each other's names</summary>
+<p><strong>Scenario.</strong> A laptop and a Pi use the same server. If the Pi is hacked, it must not be able to
+take over the laptop's addresses.</p>
+<div class="cmd" data-where="server">
+<div class="cmd-head"><span class="loc">on the server · tokens.json</span><button class="copy">Copy</button></div>
+<pre><code>{
+  "tokens": [
+    { "name": "laptop", "token": "FIRST_SECRET", "subdomains": ["mac", "mac-*"], "ports": [20000, 20019] },
+    { "name": "pi", "token": "SECOND_SECRET", "subdomains": ["pi", "pi-*"], "ports": [20020, 20039] }
+  ]
+}</code></pre>
+</div>
+<div class="cmd" data-where="server">
+<div class="cmd-head"><span class="loc">on the server</span><button class="copy">Copy</button></div>
+<pre><code>sudo systemctl restart uptunnel</code></pre>
+</div>
+<p><strong>What to expect.</strong> The Pi can use <code>pi</code>, <code>pi-dev</code> and ports 20020 to 20039. Anything else is refused.
+For example, port 20005 gives:</p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">what you see</span><button class="copy">Copy</button></div>
+<pre><code>10:31:26 ERROR tcp-22: port 20005 is outside the allowed range 20020-20039 (port_forbidden)</code></pre>
+</div>
+<p><strong>How it works.</strong> The server checks each request against the token that made it. The agent doesn't
+retry this error, because asking again won't change the answer.</p>
+<p><strong>If it goes wrong.</strong> Edits to <code>tokens.json</code> do nothing until you restart the server. If two tokens
+are both allowed the same name, the first to connect gets it and the other sees:</p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">what you see</span><button class="copy">Copy</button></div>
+<pre><code>10:31:26 ERROR tcp-22: pi is already served by raspberrypi (subdomain_taken)
+10:31:26 WARN  tcp-22: retrying in 1s</code></pre>
+</div>
+<p>It keeps retrying, less and less often, and takes over once the name is free.</p>
+</details>
+
+<details>
+<summary>14. Your internet drops, or the server restarts</summary>
+<p><strong>Scenario.</strong> The Pi's Wi-Fi goes down for a few minutes. Do you need to do anything?</p>
+<p><strong>What to expect.</strong> No. The agent notices within about 40 seconds and keeps trying until it's back:</p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">what you see</span><button class="copy">Copy</button></div>
+<pre><code>10:31:30 WARN  server closed the connection
+10:31:30 INFO  reconnecting in 1s
+10:31:31 INFO  connecting to wss://tunnel.example.com/control
+10:31:31 INFO  connected as pi (agent ag_a55009520e44, window 256KiB)
+10:31:31 INFO  ssh        pi.tun.example.com:20022  -&gt;  127.0.0.1:22</code></pre>
+</div>
+<p>The first line varies with the cause; this one is from the server closing the connection. The
+addresses stay the same if you set the subdomain and <code>--remote-port</code> yourself.</p>
+<p><strong>How it works.</strong> The agent checks the connection every 20 seconds and reconnects if there's no
+answer. SSH sessions and downloads that were open are lost and must be started again; running your
+work inside <code>tmux</code> on the Pi keeps it alive.</p>
+<p><strong>If it goes wrong.</strong> The agent recovers from a lost connection, but not from a reboot unless it's
+installed as a service. See "Run it as a service" in <a href="#client">Install a client</a>.</p>
+</details>
+
+<details>
+<summary>15. See what's connected right now</summary>
+<p><strong>Scenario.</strong> Something isn't working and you want to know whether the device is even online.</p>
+<div class="cmd" data-where="server">
+<div class="cmd-head"><span class="loc">on the server</span><button class="copy">Copy</button></div>
+<pre><code>curl -s localhost:8082/status | jq '.tunnels[] | {public, target, agent, openConns}'</code></pre>
+</div>
+<p><strong>What to expect.</strong> One entry per live tunnel:</p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">what you see</span><button class="copy">Copy</button></div>
+<pre><code>{
+  "public": "pi.tun.example.com:20022",
+  "target": "127.0.0.1:22",
+  "agent": "pi",
+  "openConns": 1
+}</code></pre>
+</div>
+<p><strong>How it works.</strong> The server lists only tunnels that are registered at this moment, and
+<code>openConns</code> counts the connections open through each one.</p>
+<p><strong>If it goes wrong.</strong></p>
+<div class="tw"><table>
+<thead><tr><th>You see</th><th>Look at</th></tr></thead>
+<tbody>
+<tr><td>The tunnel isn't listed</td><td>The agent: is it running, and did it print an error?</td></tr>
+<tr><td>It's listed, but you can't connect at all</td><td>DNS, or the server's firewall for that port</td></tr>
+<tr><td>It's listed, but connections close straight away</td><td>The local service: is it running at <code>target</code>?</td></tr>
+</tbody></table></div>
+</details>
     </section>
 
     <section id="ops">
@@ -1474,11 +1990,20 @@ nc -zv tunnel.example.com 443</code></pre>
         <p>Almost always the security group. Also confirm
         <code>TCP_BIND_HOST=0.0.0.0</code> — with <code>127.0.0.1</code> the port only listens
         on loopback and is unreachable from the internet.</p>
+        <p>If <code>tunnel.example.com:20022</code> works but
+        <code>pi.tun.example.com:20022</code> doesn't, it's DNS. Both names must return the
+        server's own IP, not a CDN proxy's.</p>
         <div class="cmd" data-where="server">
           <div class="cmd-head"><span class="loc">on the server</span><button class="copy">Copy</button></div>
 <pre><code>sudo ss -tlnp | grep 20022
 nc -zv tunnel.example.com 20022   <span class="c"># from outside</span></code></pre>
         </div>
+      </details>
+
+      <details>
+        <summary><code>--subdomain</code> on a TCP tunnel still prints the main domain</summary>
+        <p>The server is older than the agent and ignores the field. Update, rebuild and restart
+        the server.</p>
       </details>
 
       <details>
@@ -1496,7 +2021,7 @@ nc -zv tunnel.example.com 20022   <span class="c"># from outside</span></code></
             <tr><td><code>unauthorized</code></td><td>Token not in <code>tokens.json</code>. Restart after editing.</td></tr>
             <tr><td><code>bad_version</code></td><td>Client and server protocol versions differ. Update both.</td></tr>
             <tr><td><code>bad_request</code></td><td>Malformed frame or a missing field.</td></tr>
-            <tr><td><code>subdomain_taken</code></td><td>Another live agent already has it.</td></tr>
+            <tr><td><code>subdomain_taken</code></td><td>Another live tunnel has it. Only TCP tunnels can share one, and only within the same token.</td></tr>
             <tr><td><code>subdomain_forbidden</code></td><td>Not permitted by this token's <code>subdomains</code>, or reserved.</td></tr>
             <tr><td><code>port_taken</code></td><td>Another tunnel has that public port.</td></tr>
             <tr><td><code>port_forbidden</code></td><td>Outside this token's <code>ports</code> or the server range.</td></tr>

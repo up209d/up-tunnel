@@ -7,8 +7,8 @@ Throughout, replace `example.com` with your domain. The layout this guide builds
 
 | Hostname                | Purpose |
 |-------------------------|---------|
-| `tunnel.example.com`    | where agents connect, and where public TCP ports live |
-| `*.tun.example.com`     | every HTTP tunnel, e.g. `https://mac.tun.example.com` |
+| `tunnel.example.com`    | where agents connect, and the default host for public TCP ports |
+| `*.tun.example.com`     | every HTTP tunnel, e.g. `https://mac.tun.example.com`, and TCP tunnels that ask for a subdomain, e.g. `mac.tun.example.com:20022` |
 
 ---
 
@@ -24,7 +24,9 @@ Two A records pointing at your instance:
 | A    | `*.tun.example.com`  | `<elastic IP>` |
 
 The wildcard is the point: once it exists you can invent `whatever.tun.example.com` without
-touching DNS again.
+touching DNS again. It covers TCP tunnels too, because a DNS record applies to every port. If
+your DNS provider can proxy records (Cloudflare's orange cloud), turn that off for both, or
+the TCP ports won't be reachable.
 
 Attach an **Elastic IP** to the instance first. A default public IP changes whenever the
 instance stops, which silently breaks every record above.
@@ -198,12 +200,14 @@ EOF
 chmod 600 ~/up-tunnel/server/.env
 ```
 
-Two details worth understanding:
+Three details worth understanding:
 
 - `CONTROL_HOST` and `HTTP_HOST` are `127.0.0.1` on purpose — only nginx talks to them, so
   they are never directly reachable from the internet.
 - `TCP_BIND_HOST` is `0.0.0.0` because those ports *are* the public entry points; nginx is
   not involved in TCP tunnels at all.
+- `PUBLIC_TCP_HOST` is only the hostname shown for TCP tunnels opened without a subdomain.
+  With `--subdomain mac`, the server shows `mac.` plus `HTTP_DOMAIN` instead.
 
 The full list of variables is in `server/.env.example`.
 

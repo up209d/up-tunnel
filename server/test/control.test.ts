@@ -10,6 +10,7 @@ import { FrameType, PROTOCOL_VERSION, decodeFrame, encodeControl } from "../src/
 import { Registry } from "../src/registry.js";
 
 const TOKEN = "test-token-0123456789";
+const OTHER_TOKEN = "other-token-0123456789";
 
 const cfg: Config = {
   controlPort: 0,
@@ -19,7 +20,7 @@ const cfg: Config = {
   httpHost: "127.0.0.1",
   httpDomain: "tun.test",
   publicScheme: "http",
-  publicTcpHost: "127.0.0.1",
+  publicTcpHost: "tunnel.test",
   tcpBindHost: "127.0.0.1",
   tcpPortMin: 20000,
   tcpPortMax: 20099,
@@ -35,16 +36,20 @@ const cfg: Config = {
   maxHttpHeadBytes: 32 * 1024,
   healthLogFile: null,
   healthLogMaxLines: 1000,
-  tokens: [{ token: TOKEN, name: "pc" }],
+  tokens: [
+    { token: TOKEN, name: "pc" },
+    { token: OTHER_TOKEN, name: "other", subdomains: ["other", "shared"] },
+  ],
 };
 
 let control: ControlPlane;
+let registry: Registry;
 let url: string;
 
 before(async () => {
   // TCP tunnels are not exercised here; a binder that never touches a socket keeps the
   // test independent of free ports.
-  const registry = new Registry(cfg, async () => {});
+  registry = new Registry(cfg, async () => {});
   control = new ControlPlane(cfg, registry);
   await control.listen();
   const { port } = (control as unknown as { http: { address(): AddressInfo } }).http.address();
@@ -61,7 +66,7 @@ type Agent = {
   closed: Promise<void>;
 };
 
-async function connect(name: string): Promise<Agent> {
+async function connect(name: string, token = TOKEN): Promise<Agent> {
   const ws = new WebSocket(url);
   const queue: Array<{ type: number; body: Record<string, unknown> }> = [];
   const waiters: Array<(f: { type: number; body: Record<string, unknown> }) => void> = [];
@@ -86,7 +91,7 @@ async function connect(name: string): Promise<Agent> {
     });
 
   ws.send(
-    encodeControl(FrameType.Hello, { version: PROTOCOL_VERSION, token: TOKEN, name, client: "test" }),
+    encodeControl(FrameType.Hello, { version: PROTOCOL_VERSION, token, name, client: "test" }),
   );
   const hello = await next();
   assert.equal(hello.type, FrameType.HelloOk);
@@ -133,4 +138,68 @@ test("a different device on the same token is left alone", async () => {
   first.ws.close();
   second.ws.close();
   await Promise.all([first.closed, second.closed]);
+});
+
+async function openTcp(agent: Agent, extra: { subdomain?: string; remotePort?: number } = {}) {
+  agent.ws.send(
+    encodeControl(FrameType.OpenTunnel, {
+      reqId: "0",
+      kind: "tcp",
+      target: { host: "127.0.0.1", port: 22 },
+      ...extra,
+    }),
+  );
+  return agent.next();
+}
+
+async function hangUp(...agents: Agent[]) {
+  for (const a of agents) a.ws.close();
+  await Promise.all(agents.map((a) => a.closed));
+}
+
+test("a tcp tunnel is advertised on its subdomain, or on the main domain without one", async () => {
+  const pi = await connect("pi");
+  const named = await openTcp(pi, { subdomain: "pi", remotePort: 20022 });
+  assert.equal(named.type, FrameType.TunnelOk, JSON.stringify(named.body));
+  assert.equal(named.body.publicHost, "pi.tun.test");
+  assert.equal(named.body.publicPort, 20022);
+
+  const plain = await openTcp(pi, { remotePort: 20023 });
+  assert.equal(plain.body.publicHost, "tunnel.test");
+  assert.equal(plain.body.publicPort, 20023);
+  await hangUp(pi);
+});
+
+test("closing a tcp tunnel leaves the http tunnel sharing its subdomain routable", async () => {
+  const pi = await connect("pi");
+  assert.equal((await openHttp(pi, "pi")).type, FrameType.TunnelOk);
+  const ssh = await openTcp(pi, { subdomain: "pi" });
+  assert.equal(ssh.type, FrameType.TunnelOk, JSON.stringify(ssh.body));
+
+  pi.ws.send(encodeControl(FrameType.CloseTunnel, { tunnelId: ssh.body.tunnelId }));
+  // Opening anything afterwards proves the close was processed.
+  await openTcp(pi);
+  assert.ok(registry.lookupHttp("pi"));
+  await hangUp(pi);
+});
+
+test("another token cannot share a subdomain, whichever kind came first", async () => {
+  const pi = await connect("pi");
+  const other = await connect("other", OTHER_TOKEN);
+
+  assert.equal((await openTcp(pi, { subdomain: "shared" })).type, FrameType.TunnelOk);
+  assert.equal((await openHttp(other, "shared")).body.code, "subdomain_taken");
+  assert.equal((await openTcp(other, { subdomain: "shared" })).body.code, "subdomain_taken");
+
+  assert.equal((await openHttp(other, "other")).type, FrameType.TunnelOk);
+  assert.equal((await openTcp(pi, { subdomain: "other" })).body.code, "subdomain_taken");
+  await hangUp(pi, other);
+});
+
+test("tcp subdomains obey grants, reserved names and label syntax", async () => {
+  const other = await connect("other", OTHER_TOKEN);
+  assert.equal((await openTcp(other, { subdomain: "pi" })).body.code, "subdomain_forbidden");
+  assert.equal((await openTcp(other, { subdomain: "admin" })).body.code, "subdomain_forbidden");
+  assert.equal((await openTcp(other, { subdomain: "a.b" })).body.code, "bad_request");
+  await hangUp(other);
 });

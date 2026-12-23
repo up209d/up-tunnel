@@ -70,9 +70,11 @@ export class Registry {
     };
     if (typeof body.reqId === "string") req.reqId = body.reqId;
 
-    if (kind === "http") {
-      const sub = typeof body.subdomain === "string" ? body.subdomain.toLowerCase().trim() : "";
-      if (!sub) throw new TunnelError("bad_request", "http tunnels need a subdomain");
+    const sub = typeof body.subdomain === "string" ? body.subdomain.toLowerCase().trim() : "";
+    if (kind === "http" && !sub) {
+      throw new TunnelError("bad_request", "http tunnels need a subdomain");
+    }
+    if (sub) {
       if (!SUBDOMAIN_RE.test(sub)) {
         throw new TunnelError("bad_request", `subdomain ${JSON.stringify(sub)} is not a valid DNS label`);
       }
@@ -80,7 +82,9 @@ export class Registry {
         throw new TunnelError("subdomain_forbidden", `${sub} is reserved`);
       }
       req.subdomain = sub;
-    } else if (body.remotePort !== undefined && body.remotePort !== null) {
+    }
+
+    if (kind === "tcp" && body.remotePort !== undefined && body.remotePort !== null) {
       const port = Number(body.remotePort);
       if (!Number.isInteger(port) || port < 1 || port > 65535) {
         throw new TunnelError("bad_request", "remotePort must be a port number");
@@ -109,12 +113,12 @@ export class Registry {
       bytesFromAgent: 0,
     };
 
-    if (req.kind === "http") {
-      const sub = req.subdomain!;
+    if (req.subdomain) {
+      const sub = req.subdomain;
       if (!subdomainAllowed(agent.token.subdomains, sub)) {
         throw new TunnelError("subdomain_forbidden", `token ${agent.token.name} may not claim ${sub}`);
       }
-      const existing = this.bySubdomain.get(sub);
+      const existing = this.subdomainConflict(agent, req.kind, sub);
       if (existing) {
         // Worth writing down: the usual cause is the previous session of the
         // SAME device not yet reaped, which is exactly the window in which the
@@ -131,7 +135,10 @@ export class Registry {
         );
       }
       tunnel.subdomain = sub;
-      this.bySubdomain.set(sub, tunnel);
+    }
+
+    if (req.kind === "http") {
+      this.bySubdomain.set(req.subdomain!, tunnel);
     } else {
       const port = this.claimPort(agent, req.remotePort);
       tunnel.publicPort = port;
@@ -149,19 +156,38 @@ export class Registry {
     log.info("tunnel opened", {
       id: tunnel.id,
       kind: tunnel.kind,
-      at: tunnel.subdomain ?? tunnel.publicPort,
+      at: this.publicAddress(tunnel),
       agent: agent.clientName,
       target: `${tunnel.target.host}:${tunnel.target.port}`,
     });
     health("tunnel opened", {
       id: tunnel.id,
       kind: tunnel.kind,
-      at: tunnel.subdomain ?? tunnel.publicPort,
+      at: this.publicAddress(tunnel),
       agentId: agent.id,
       agent: agent.clientName,
       lanIp: agent.lanIp,
     });
     return tunnel;
+  }
+
+  /**
+   * One HTTP tunnel per subdomain, plus any number of TCP tunnels beside it on their own
+   * ports — so `pi` can be a website and an SSH host at once. Sharing is limited to one
+   * token: a name must never lead to two different owners' devices.
+   */
+  private subdomainConflict(
+    agent: AgentSession,
+    kind: Tunnel["kind"],
+    subdomain: string,
+  ): Tunnel | undefined {
+    const http = this.bySubdomain.get(subdomain);
+    if (http && (kind === "http" || http.agent.token !== agent.token)) return http;
+    // byPort, not byId: a tunnel is in byPort while its listener is still binding.
+    for (const tcp of this.byPort.values()) {
+      if (tcp.subdomain === subdomain && tcp.agent.token !== agent.token) return tcp;
+    }
+    return undefined;
   }
 
   private claimPort(agent: AgentSession, requested?: number): number {
@@ -195,15 +221,16 @@ export class Registry {
 
   close(tunnel: Tunnel): void {
     if (!this.byId.delete(tunnel.id)) return;
-    if (tunnel.subdomain) this.bySubdomain.delete(tunnel.subdomain);
+    // Only the HTTP tunnel owns the routing entry; a TCP tunnel may share its name.
+    if (tunnel.kind === "http") this.bySubdomain.delete(tunnel.subdomain!);
     if (tunnel.publicPort !== undefined) this.byPort.delete(tunnel.publicPort);
     tunnel.agent.tunnels.delete(tunnel.id);
     tunnel.listener?.close();
     tunnel.listener = undefined;
-    log.info("tunnel closed", { id: tunnel.id, at: tunnel.subdomain ?? tunnel.publicPort });
+    log.info("tunnel closed", { id: tunnel.id, at: this.publicAddress(tunnel) });
     health("tunnel closed", {
       id: tunnel.id,
-      at: tunnel.subdomain ?? tunnel.publicPort,
+      at: this.publicAddress(tunnel),
       agentId: tunnel.agent.id,
       agent: tunnel.agent.clientName,
     });
@@ -215,5 +242,17 @@ export class Registry {
 
   publicUrl(tunnel: Tunnel): string {
     return `${this.cfg.publicScheme}://${tunnel.subdomain}.${this.cfg.httpDomain}`;
+  }
+
+  /** The hostname users dial for a TCP tunnel. */
+  publicHost(tunnel: Tunnel): string {
+    return tunnel.subdomain ? `${tunnel.subdomain}.${this.cfg.httpDomain}` : this.cfg.publicTcpHost;
+  }
+
+  /** Where a tunnel is reachable, in the form a user would type or paste. */
+  publicAddress(tunnel: Tunnel): string {
+    return tunnel.kind === "http"
+      ? this.publicUrl(tunnel)
+      : `${this.publicHost(tunnel)}:${tunnel.publicPort}`;
   }
 }

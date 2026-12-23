@@ -355,8 +355,8 @@ export class Agent implements StreamPeer {
       kind: spec.kind,
       target: { host: spec.targetHost, port: spec.targetPort },
     };
-    if (spec.kind === "http") body.subdomain = spec.subdomain;
-    else if (spec.remotePort) body.remotePort = spec.remotePort;
+    if (spec.subdomain) body.subdomain = spec.subdomain;
+    if (spec.kind === "tcp" && spec.remotePort) body.remotePort = spec.remotePort;
     this.send(encodeControl(FrameType.OpenTunnel, body));
   }
 

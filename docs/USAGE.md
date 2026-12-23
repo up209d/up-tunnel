@@ -6,6 +6,8 @@ Every command here works with either agent — the Python one in `client/` and t
 `client-node/` take the same flags and the same config file. See
 [CLIENT-SETUP.md](CLIENT-SETUP.md) for installing them.
 
+For step-by-step scenarios with expected output, see [EXAMPLES.md](EXAMPLES.md).
+
 ---
 
 ## Share a local web app
@@ -46,10 +48,19 @@ On the device:
 uptunnel tcp 22 --remote-port 20022
 ```
 
-From anywhere:
+Or give it a hostname of its own by adding `--subdomain`:
+
+```bash
+uptunnel tcp 22 --remote-port 20022 --subdomain pi
+# -> pi.tun.example.com:20022
+```
+
+From anywhere, use whichever hostname the agent printed. The examples below use the main
+domain; with a subdomain, swap in `pi.tun.example.com`:
 
 ```bash
 ssh -p 20022 pi@tunnel.example.com
+ssh -p 20022 pi@pi.tun.example.com      # with --subdomain pi
 scp -P 20022 bigfile.tar pi@tunnel.example.com:~/
 sftp -P 20022 pi@tunnel.example.com
 ```
@@ -72,6 +83,29 @@ timeouts on the path.
 
 Verified working over the tunnel: remote commands, `scp` (20 MB byte-identical), `sftp`, PTY
 allocation, and nested `ssh -L` forwarding.
+
+### What the subdomain does for TCP
+
+- **You still need the port.** SSH and other raw TCP protocols never tell the server which
+  hostname was dialled, so the port alone picks the tunnel. Two devices can't both use
+  `20022`, even on different subdomains.
+- **It isn't access control.** `tunnel.example.com:20022` reaches the same tunnel.
+- **It can be shared with a website.** `pi` can serve `https://pi.tun.example.com` and SSH on
+  `pi.tun.example.com:20022` at once, as long as both tunnels use the same token.
+- **It follows the token's `subdomains` grant**, the same as an HTTP tunnel.
+
+To run both from one device, put them in one config file. Two separate agents on the same
+device need different `--name` values, or each will disconnect the other.
+
+### Other TCP services
+
+`--subdomain` works for anything opened with `uptunnel tcp`, such as MQTT, Postgres or Redis,
+not just SSH. They can all share one subdomain, each on its own port.
+
+- **TLS services need a matching certificate.** The tunnel doesn't add or remove TLS on TCP.
+  If the client verifies hostnames, the service's own certificate must cover
+  `pi.tun.example.com`.
+- **UDP isn't supported**, so WireGuard, DNS over UDP and most game servers won't work.
 
 ## Reach a whole LAN through one SSH tunnel
 
@@ -125,7 +159,7 @@ token: the-secret-for-this-device
 tunnels:
   - { name: api,  kind: http, subdomain: api-dev, target: 8000 }
   - { name: web,  kind: http, subdomain: web-dev, target: 3000, rewrite_host: true }
-  - { name: ssh,  kind: tcp,  remote_port: 20022, target: 22 }
+  - { name: ssh,  kind: tcp,  subdomain: web-dev, remote_port: 20022, target: 22 }
   - { name: mqtt, kind: tcp,  remote_port: 20083, target: 1883 }
 ```
 
@@ -155,7 +189,31 @@ uptunnel http 192.168.1.50:80  --subdomain nas
 uptunnel tcp  192.168.1.10:22  --remote-port 20023
 ```
 
-Useful for a printer, a NAS, or an appliance you can't install anything on.
+Useful for a printer, a NAS, or an appliance you can't install anything on. To run several at
+once, use a config file:
+
+```yaml
+tunnels:
+  - { name: nas-web, kind: http, subdomain: nas, target: "192.168.1.50:80" }
+  - { name: nas-ssh, kind: tcp,  subdomain: nas, remote_port: 20024, target: "192.168.1.50:22" }
+```
+
+- **The agent's machine must be able to reach it.** The service has to listen on its LAN
+  address, not just `127.0.0.1`, and its firewall must allow the agent's machine. Test from
+  there with `nc -zv 192.168.1.50 80`.
+- **HTTPS targets need `tcp`.** `uptunnel http` sends plain HTTP to the target, so an HTTPS
+  port such as 443 fails. Use the device's plain HTTP port if it has one. Otherwise:
+
+  ```bash
+  uptunnel tcp 192.168.1.50:443 --remote-port 20043 --subdomain nas
+  # -> https://nas.tun.example.com:20043
+  ```
+
+  The browser then sees the device's own certificate, and warns unless it covers that hostname.
+- **If the web server rejects the hostname**, add `--rewrite-host`.
+- **"LAN only" rules won't keep visitors out.** The device sees every connection as coming from
+  the agent's machine, so make sure the service has its own login.
+- **Give the device a fixed IP** or a DHCP reservation, so the target doesn't change.
 
 ---
 
@@ -198,5 +256,5 @@ wouldn't cover it either.
 **No rate limiting yet.** A busy tunnel can saturate the box.
 
 **Subdomains are first-come.** A second agent claiming a live subdomain is rejected with
-`subdomain_taken`; per-token `subdomains` grants in `tokens.json` prevent devices from
-competing at all.
+`subdomain_taken`, except that TCP tunnels may share one with other tunnels on the same
+token. Per-token `subdomains` grants in `tokens.json` prevent devices from competing at all.

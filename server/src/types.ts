@@ -8,7 +8,11 @@ export interface Tunnel {
   id: string;
   kind: TunnelKind;
   agent: AgentSession;
-  /** Set for kind === "http": the label in `<subdomain>.<httpDomain>`. */
+  /**
+   * The label in `<subdomain>.<httpDomain>`. Always set for kind === "http", where it
+   * routes. Optional for kind === "tcp", where it only names the host users dial: raw
+   * TCP carries no hostname, so the port alone picks the tunnel.
+   */
   subdomain?: string;
   /** Set for kind === "tcp": the public port the server listens on. */
   publicPort?: number;

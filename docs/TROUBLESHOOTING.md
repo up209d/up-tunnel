@@ -264,6 +264,18 @@ sudo ss -tlnp | grep 20022                      # on the server
 Also confirm `TCP_BIND_HOST=0.0.0.0` rather than `127.0.0.1` — with the latter the port only
 listens on loopback and is unreachable from the internet.
 
+If `tunnel.example.com:20022` works but `pi.tun.example.com:20022` doesn't, it's DNS. Both
+names must return the server's own IP, not a CDN proxy's:
+
+```bash
+dig +short tunnel.example.com pi.tun.example.com
+```
+
+### `--subdomain` on a TCP tunnel still prints the main domain
+
+The server is older than the agent and ignores the field. Update, rebuild and restart the
+server.
+
 ### Slow transfers on a distant link
 
 Throughput per stream is bounded by `STREAM_WINDOW ÷ round-trip time`. At the 256 KiB default
@@ -316,7 +328,7 @@ whether a problem is in nginx or in the tunnel server.
 | `unauthorized` | token not in `tokens.json` (restart after editing) |
 | `bad_version` | client and server protocol versions differ |
 | `bad_request` | malformed frame or missing field |
-| `subdomain_taken` | another live agent has that subdomain |
+| `subdomain_taken` | another live tunnel has that subdomain; only TCP tunnels can share one, and only within the same token |
 | `subdomain_forbidden` | not permitted by this token's `subdomains`, or reserved |
 | `port_taken` | another tunnel has that public port |
 | `port_forbidden` | outside this token's `ports` or the server range |

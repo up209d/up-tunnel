@@ -97,6 +97,19 @@ TCP tunnel — server allocates a public port (`remotePort` is a preference, omi
 0x10 {"reqId": "2", "kind": "tcp", "remotePort": 20022, "target": {"host": "127.0.0.1", "port": 22}}
 ```
 
+A TCP tunnel may also carry a `subdomain`. It is validated and granted exactly like an HTTP
+one, and the server then advertises `<subdomain>.<httpDomain>` as `publicHost`. It does not
+take part in routing: raw TCP carries no hostname, so `publicPort` alone selects the tunnel.
+One HTTP tunnel and any number of TCP tunnels may share a subdomain if they use the same
+token; anything else is `subdomain_taken`.
+
+```json
+0x10 {"reqId": "3", "kind": "tcp", "subdomain": "laptop", "remotePort": 20023, "target": {"host": "127.0.0.1", "port": 22}}
+```
+
+Servers that predate this ignore the field and answer with their default `publicHost`, so an
+agent should display the `publicHost` it is given and not build one itself.
+
 Success:
 
 ```json
@@ -104,6 +117,8 @@ Success:
       "subdomain": "laptop", "publicUrl": "https://laptop.tun.example.com"}
 0x11 {"reqId": "2", "tunnelId": "tn_c204", "kind": "tcp",
       "publicPort": 20022, "publicHost": "tunnel.example.com"}
+0x11 {"reqId": "3", "tunnelId": "tn_e7f0", "kind": "tcp", "subdomain": "laptop",
+      "publicPort": 20023, "publicHost": "laptop.tun.example.com"}
 ```
 
 Failure carries the `reqId` so the agent can match it:

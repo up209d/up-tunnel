@@ -25,7 +25,7 @@ const USAGE = `uptunnel ${VERSION} — expose a local HTTP or TCP service throug
 
 Usage
   uptunnel http <port|host:port> --subdomain <name> [--rewrite-host]
-  uptunnel tcp  <port|host:port> [--remote-port <n>]
+  uptunnel tcp  <port|host:port> [--subdomain <name>] [--remote-port <n>]
   uptunnel [--config up.yaml]        run every tunnel declared in the config file
 
 Options
@@ -33,7 +33,8 @@ Options
       --server <url>    control URL, e.g. wss://tunnel.example.com/control
       --token <secret>  this device's shared secret
       --name <label>    label shown in server logs (default: hostname)
-      --subdomain <s>   required for http; becomes <s>.tun.<your-domain>
+      --subdomain <s>   becomes <s>.tun.<your-domain>; required for http, optional for
+                        tcp (reached at <s>.tun.<your-domain>:<port>)
       --remote-port <n> preferred public port for tcp; the server picks one if omitted
       --rewrite-host    rewrite Host to the local target (Vite, webpack, Angular)
       --insecure        skip TLS verification (self-signed certificates only)
@@ -178,6 +179,7 @@ async function resolveConfig(opts: Options, positionals: string[]): Promise<Agen
   } else if (command === "tcp") {
     const [targetHost, targetPort] = parseTarget(requireTarget(positionals));
     const spec: TunnelSpec = { name: `tcp-${targetPort}`, kind: "tcp", targetHost, targetPort };
+    if (opts.subdomain) spec.subdomain = opts.subdomain;
     if (opts["remote-port"]) {
       const [, port] = parseTarget(opts["remote-port"]);
       spec.remotePort = port;

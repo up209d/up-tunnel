@@ -69,10 +69,7 @@ export class AdminServer {
       tunnels: [...this.registry.tunnels].map((t) => ({
         tunnelId: t.id,
         kind: t.kind,
-        public:
-          t.kind === "http"
-            ? this.registry.publicUrl(t)
-            : `${this.cfg.publicTcpHost}:${t.publicPort}`,
+        public: this.registry.publicAddress(t),
         target: `${t.target.host}:${t.target.port}`,
         agent: t.agent.clientName,
         ageSec: Math.round((now - t.createdAt) / 1000),

@@ -27,7 +27,7 @@ export interface Config {
   /** Base domain for HTTP tunnels; `foo.<httpDomain>` routes to the `foo` tunnel. */
   httpDomain: string;
   publicScheme: "http" | "https";
-  /** Host:port advertised to agents for TCP tunnels (what users dial). */
+  /** Hostname advertised for TCP tunnels that did not ask for a subdomain. */
   publicTcpHost: string;
 
   tcpBindHost: string;
