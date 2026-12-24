@@ -3,10 +3,12 @@ import type { Socket } from "node:net";
 
 import { WebSocket } from "ws";
 
-import type { Config, TokenEntry } from "./config.js";
+import type { Config } from "./config.js";
 import { logger, type Logger } from "./log.js";
 import { FrameType, encodeStreamJson, type Frame } from "./protocol.js";
 import { Stream, type StreamPeer } from "./stream.js";
+import type { EndReason } from "./stats.js";
+import type { TokenEntry } from "./tokens.js";
 import type { Tunnel } from "./types.js";
 
 const MAX_STREAM_ID = 0xffff_fffe;
@@ -14,10 +16,23 @@ const MAX_STREAM_ID = 0xffff_fffe;
 /** How often we re-check a congested socket before letting streams flow again. */
 const CONGESTION_POLL_MS = 25;
 
+/** How long a dismissed agent gets to answer the close before the socket is cut. */
+const CLOSE_GRACE_MS = 3_000;
+
+/** Who is on the public side of a stream, as far as the frontend could tell. */
+export interface Visitor {
+  ip: string;
+  method: string;
+  path: string;
+  userAgent: string;
+}
+
 export interface AgentSessionHooks {
   onOpenTunnel(agent: AgentSession, body: Record<string, unknown>): void;
   onCloseTunnel(agent: AgentSession, body: Record<string, unknown>): void;
-  onClosed(agent: AgentSession): void;
+  onStreamClosed(tunnel: Tunnel, stream: Stream, visitor: Visitor): void;
+  /** Exactly once per session, whichever way it ended. */
+  onClosed(agent: AgentSession, reason: EndReason): void;
 }
 
 /**
@@ -32,6 +47,7 @@ export class AgentSession implements StreamPeer {
   private readonly streams = new Map<number, Stream>();
   /** streamId -> tunnel, so we can decrement the right counter when a stream ends. */
   private readonly streamTunnels = new Map<number, Tunnel>();
+  private readonly streamVisitors = new Map<number, Visitor>();
   private nextStreamId = 1;
   private congested = false;
   private congestionTimer: NodeJS.Timeout | null = null;
@@ -41,6 +57,8 @@ export class AgentSession implements StreamPeer {
   /** Set by HELLO; the client-declared label, distinct from the token's label. */
   clientName: string;
   clientVersion = "unknown";
+  /** The token's label when this session began; a reload may rename the token meanwhile. */
+  readonly tokenName: string;
   /**
    * Also from HELLO: the address the agent believes it has on its own LAN, and
    * the port it serves there. Purely informational — it is how you find a
@@ -58,6 +76,7 @@ export class AgentSession implements StreamPeer {
     private readonly hooks: AgentSessionHooks,
   ) {
     this.clientName = token.name;
+    this.tokenName = token.name;
     this.log = logger("agent").child(this.id);
   }
 
@@ -81,7 +100,7 @@ export class AgentSession implements StreamPeer {
    * Bridges an accepted public connection to the agent. `preread` is any bytes already
    * consumed from the socket (the HTTP frontend peeks the request head).
    */
-  openStream(tunnel: Tunnel, socket: Socket, preread?: Buffer): Stream | null {
+  openStream(tunnel: Tunnel, socket: Socket, preread?: Buffer, visitor?: Visitor): Stream | null {
     const id = this.allocStreamId();
     if (id === null) {
       this.log.error("stream id space exhausted, dropping connection");
@@ -97,6 +116,10 @@ export class AgentSession implements StreamPeer {
     const stream = new Stream(id, socket, this, tunnel, this.cfg.streamWindow);
     this.streams.set(id, stream);
     this.streamTunnels.set(id, tunnel);
+    this.streamVisitors.set(
+      id,
+      visitor ?? { ip: plainIp(socket.remoteAddress), method: "", path: "", userAgent: "" },
+    );
     tunnel.openConns += 1;
     tunnel.totalConns += 1;
 
@@ -116,8 +139,17 @@ export class AgentSession implements StreamPeer {
     if (tunnel) {
       tunnel.openConns = Math.max(0, tunnel.openConns - 1);
       this.streamTunnels.delete(id);
+      this.hooks.onStreamClosed(tunnel, stream, this.streamVisitors.get(id)!);
     }
+    this.streamVisitors.delete(id);
     this.log.debug("stream closed", { streamId: id });
+  }
+
+  /** Cuts every live connection through one tunnel, leaving the others alone. */
+  endStreams(tunnel: Tunnel): void {
+    for (const [id, t] of [...this.streamTunnels]) {
+      if (t === tunnel) this.streams.get(id)?.destroy("tunnel_paused");
+    }
   }
 
   private allocStreamId(): number | null {
@@ -132,6 +164,8 @@ export class AgentSession implements StreamPeer {
   // ---- inbound frames -------------------------------------------------------
 
   handleFrame(frame: Frame): void {
+    // A dismissed agent can still have frames in flight; they must not register tunnels.
+    if (this.closed) return;
     if (frame.kind === "control") {
       switch (frame.type) {
         case FrameType.OpenTunnel:
@@ -211,8 +245,7 @@ export class AgentSession implements StreamPeer {
 
   // ---- teardown -------------------------------------------------------------
 
-  close(code: number, reason: string): void {
-    if (this.closed) return;
+  private close(code: number, reason: string): void {
     try {
       this.ws.close(code, reason);
     } catch {
@@ -228,18 +261,27 @@ export class AgentSession implements StreamPeer {
   evict(): void {
     if (this.closed) return;
     this.ws.terminate();
-    this.destroy();
+    this.destroy("replaced");
+  }
+
+  /** Ends the session on the server's initiative and frees its tunnels at once. */
+  dismiss(code: number, message: string, reason: EndReason): void {
+    if (this.closed) return;
+    this.destroy(reason);
+    this.close(code, message);
+    setTimeout(() => this.ws.terminate(), CLOSE_GRACE_MS).unref();
   }
 
   /** Called once the WebSocket is gone: tear down streams and release tunnels. */
-  destroy(): void {
+  destroy(reason: EndReason): void {
     if (this.closed) return;
-    this.closed = true;
     this.clearCongestion();
     for (const stream of [...this.streams.values()]) stream.destroy("agent_gone");
+    this.closed = true;
     this.streams.clear();
     this.streamTunnels.clear();
-    this.hooks.onClosed(this);
+    this.streamVisitors.clear();
+    this.hooks.onClosed(this, reason);
     this.log.info("agent disconnected", {
       name: this.clientName,
       uptimeSec: Math.round((Date.now() - this.connectedAt) / 1000),
@@ -249,4 +291,9 @@ export class AgentSession implements StreamPeer {
   get isClosed(): boolean {
     return this.closed;
   }
+}
+
+/** Node reports IPv4 peers of a dual-stack listener as ::ffff:1.2.3.4. */
+export function plainIp(address: string | undefined): string {
+  return (address ?? "").replace(/^::ffff:(?=\d+\.)/, "");
 }

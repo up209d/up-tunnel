@@ -263,6 +263,10 @@ sudo journalctl -u uptunnel -f
 }
 ```
 
+Once `ADMIN_TOKEN` is set, add `-H "Authorization: Bearer $ADMIN_TOKEN"` to the `curl` commands.
+
+For history, visitors, alerts and controls in a browser, see the [web UI](UI.md).
+
 On the client, `-v` shows per-stream activity and `-vv` adds raw WebSocket frames.
 
 ---

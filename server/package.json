@@ -8,14 +8,17 @@
     "node": ">=20"
   },
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.json",
+    "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "dev": "node --env-file=.env --import tsx --watch src/index.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --import tsx --test test/*.test.ts",
-    "start:prod": "npm install && npm run build && pm2 startOrRestart ecosystem.config.cjs --update-env"
+    "start:prod": "npm install && npm run build && pm2 startOrRestart ecosystem.config.cjs --update-env",
+    "start:prod:ui": "npm run start:prod && npm --prefix ../ui run start:prod",
+    "dev:ui": "node scripts/dev-ui.mjs"
   },
   "dependencies": {
+    "lowdb": "^7.0.1",
     "ws": "^8.18.0"
   },
   "devDependencies": {

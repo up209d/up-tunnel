@@ -1,8 +1,10 @@
-import { createServer, type Server, type Socket } from "node:net";
+import { createServer, isIP, type Server, type Socket } from "node:net";
 
+import { plainIp } from "./agent.js";
 import type { Config } from "./config.js";
 import { logger } from "./log.js";
 import type { Registry } from "./registry.js";
+import { describeRequest } from "./visitors.js";
 
 const log = logger("http");
 
@@ -113,7 +115,19 @@ export class HttpFrontend {
       return;
     }
 
-    tunnel.agent.openStream(tunnel, socket, head);
+    if (tunnel.paused) {
+      respond(socket, 503, "Service Unavailable", `${bare} is paused right now. Try again later.`);
+      return;
+    }
+
+    const { realIp, ...request } = describeRequest(
+      head.subarray(0, head.indexOf(HEAD_TERMINATOR)).toString("latin1"),
+    );
+    const peer = plainIp(socket.remoteAddress);
+    // nginx puts the visitor in X-Real-IP. Straight from the internet it would be a claim
+    // anyone can make, so it only counts when the connection comes from a private address.
+    const ip = isPrivate(peer) && isIP(realIp) ? realIp : peer;
+    tunnel.agent.openStream(tunnel, socket, head, { ip, ...request });
   }
 
   listen(): Promise<void> {
@@ -144,6 +158,12 @@ function parseHostHeader(head: Buffer): string | null {
     }
   }
   return null;
+}
+
+function isPrivate(ip: string): boolean {
+  return (
+    /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip) || ip === "::1" || /^f[cd]/i.test(ip)
+  );
 }
 
 function stripPort(host: string): string {

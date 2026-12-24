@@ -47,11 +47,12 @@ enough to explain a failure you only noticed the next morning.
 
 ### `authentication failed — unauthorized: token not recognised`
 
-The token isn't in `tokens.json`, or the file was edited without restarting. **Tokens are
-read once at startup:**
+The token isn't in `tokens.json`, it was revoked or replaced, or the file was edited by hand and not
+loaded yet. Restart the server to load it, or press **Review and load** under **Tokens** in the
+[web UI](UI.md), which doesn't disturb other devices:
 
 ```bash
-sudo systemctl restart uptunnel
+sudo systemctl restart uptunnel     # or: pm2 restart uptunnel
 ```
 
 Check the server saw the attempt:
@@ -59,6 +60,17 @@ Check the server saw the attempt:
 ```bash
 sudo journalctl -u uptunnel | grep "rejected unknown token"
 ```
+
+### `handshake failed: blocked this device is blocked on the server`
+
+Someone blocked this device in the web UI. Unblock it under **Devices**, or on the server:
+
+```bash
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" localhost:8082/devices/unblock \
+  -d '{"token":"raspberry-pi","name":"pi-garage"}'
+```
+
+The agent returns by itself, about a minute later at most.
 
 ### `Connect call failed` / connection refused
 
@@ -112,6 +124,11 @@ different name:
 ```bash
 curl -s localhost:8082/status | jq '.tunnels[].public'
 ```
+
+### `503 … is paused right now`
+
+The tunnel was paused in the web UI. Press **Resume** under **Tunnels**. A paused TCP tunnel shows no
+message; it just closes the connection.
 
 ### `404 … is not a tunnel hostname`
 
@@ -313,6 +330,65 @@ agent. Lower `STREAM_WINDOW` if many streams are open at once.
 
 ---
 
+## Web UI problems
+
+### The UI doesn't start
+
+`pm2 logs uptunnel-ui` names the setting. `UI_PASSWORD` needs at least 12 characters, and
+`ADMIN_TOKEN` can't be empty.
+
+### The password is right, but logging in is refused
+
+The address in your browser isn't in `UI_ORIGIN`. It must match exactly, including `https://` and any
+port. The message shows the address to add. Put it in `ui/.env`, then run `pm2 restart uptunnel-ui`.
+
+After several wrong passwords you have to wait, up to 15 minutes. Restarting the UI clears the wait.
+
+### "Server unreachable"
+
+The UI is running but can't talk to the tunnel server. Check that the server is up, that `ADMIN_URL`
+matches its `ADMIN_PORT`, and that `ADMIN_TOKEN` is the same in both `.env` files:
+
+```bash
+curl -s localhost:8082/healthz                                                # -> ok
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $ADMIN_TOKEN" localhost:8082/overview
+```
+
+The second should print 200. 401 means the token is wrong, and 403 means the server has none.
+
+### The UI's address shows "No device is serving …" or a 404
+
+nginx sent the request to the tunnels instead of the UI. Check that `uptunnel-ui` is linked in
+`/etc/nginx/sites-enabled/`, that its `server_name` is right, and that nginx was reloaded.
+
+### An alert wasn't sent
+
+Look under **Activity** for the reason, and use **Send test** in **Settings**. No alert is sent for a
+device that is blocked, that was already offline when you turned alerts on, or that came back in time.
+After a server restart the delay starts again.
+
+### An agent stopped after I changed its token
+
+That is intended. A replaced or revoked secret makes the agent exit. Put the new secret in its config
+and start it again.
+
+### `policy.json` is damaged and the server won't start
+
+That file holds your blocks and pauses. The server won't guess, because guessing would let blocked
+devices back in. Restore it from a backup, or delete it and set the blocks again.
+
+### Changing a token fails with a file error
+
+The server can't write `tokens.json`. Under systemd, add its folder to `ReadWritePaths` as shown in the
+unit file. If the server was ever run with `sudo`, some files may belong to root:
+
+```bash
+find ~/up-tunnel -not -user "$USER"             # should print nothing
+sudo chown -R "$USER" ~/up-tunnel               # only if it did
+```
+
+---
+
 ## Reproducing without DNS
 
 To test the server without any DNS or TLS in the way, fake the `Host` header:
@@ -330,7 +406,8 @@ whether a problem is in nginx or in the tunnel server.
 
 | Code | Meaning |
 |------|---------|
-| `unauthorized` | token not in `tokens.json` (restart after editing) |
+| `unauthorized` | token not in `tokens.json`, revoked or replaced (load the file after editing) |
+| `blocked` | this device is blocked in the web UI; the agent keeps retrying |
 | `bad_version` | client and server protocol versions differ |
 | `bad_request` | malformed frame or missing field |
 | `subdomain_taken` | another live tunnel has that subdomain; only TCP tunnels can share one, and only within the same token |
@@ -341,4 +418,5 @@ whether a problem is in nginx or in the tunnel server.
 | `too_many_tunnels` | this token hit `maxTunnels` (default 32) |
 | `dial_failed` | the agent couldn't reach the local target |
 
-Reserved subdomains: `www`, `api`, `admin`, `tunnel`, `control`, `status`.
+Reserved subdomains: `www`, `api`, `admin`, `tunnel`, `control`, `status`,
+`tunnel-ui`, and any in `RESERVED_SUBDOMAINS`.

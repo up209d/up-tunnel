@@ -1,21 +1,4 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-
-export interface TokenEntry {
-  /** Shared secret the agent presents in HELLO. */
-  token: string;
-  /** Human label, used in logs and /status. */
-  name: string;
-  /**
-   * Subdomain patterns this token may claim. `*` matches any single label,
-   * `dev-*` matches a prefix. Omit or use ["*"] to allow anything free.
-   */
-  subdomains?: string[];
-  /** Inclusive public TCP port range this token may claim. Defaults to the server range. */
-  ports?: [number, number];
-  /** Cap on simultaneous tunnels for this token. */
-  maxTunnels?: number;
-}
+import type { TokenEntry } from "./tokens.js";
 
 export interface Config {
   controlPort: number;
@@ -62,6 +45,12 @@ export interface Config {
   healthLogFile: string | null;
   healthLogMaxLines: number;
 
+  /** Folder for the state database: devices, traffic, visitors, blocks, settings. */
+  stateDir: string;
+  stateMaxBytes: number;
+  /** Labels no agent may claim, on top of the built-in ones. */
+  reservedSubdomains: string[];
+
   tokens: TokenEntry[];
 }
 
@@ -78,63 +67,7 @@ function envStr(key: string, fallback: string): string {
   return raw === undefined || raw === "" ? fallback : raw;
 }
 
-function loadTokens(): TokenEntry[] {
-  const file = process.env.TOKENS_FILE;
-  const inline = process.env.AUTH_TOKENS;
-
-  const entries: TokenEntry[] = [];
-
-  if (file) {
-    const path = resolve(file);
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(readFileSync(path, "utf8"));
-    } catch (err) {
-      throw new Error(`cannot read TOKENS_FILE ${path}: ${(err as Error).message}`);
-    }
-    const list = Array.isArray(parsed)
-      ? parsed
-      : (parsed as { tokens?: unknown })?.tokens;
-    if (!Array.isArray(list)) {
-      throw new Error(`${path} must be a JSON array or an object with a "tokens" array`);
-    }
-    for (const [i, raw] of list.entries()) {
-      const e = raw as TokenEntry;
-      if (!e || typeof e.token !== "string" || e.token.length < 16) {
-        throw new Error(`${path}: tokens[${i}].token must be a string of at least 16 characters`);
-      }
-      entries.push({
-        token: e.token,
-        name: typeof e.name === "string" && e.name ? e.name : `token-${i}`,
-        subdomains: Array.isArray(e.subdomains) ? e.subdomains : undefined,
-        ports: Array.isArray(e.ports) && e.ports.length === 2 ? [e.ports[0]!, e.ports[1]!] : undefined,
-        maxTunnels: typeof e.maxTunnels === "number" ? e.maxTunnels : undefined,
-      });
-    }
-  }
-
-  // AUTH_TOKENS=name:secret,other:secret2 — convenient for a single-box setup.
-  if (inline) {
-    for (const pair of inline.split(",").map((s) => s.trim()).filter(Boolean)) {
-      const idx = pair.indexOf(":");
-      if (idx <= 0) throw new Error(`AUTH_TOKENS entries must look like name:secret, got ${JSON.stringify(pair)}`);
-      entries.push({ name: pair.slice(0, idx), token: pair.slice(idx + 1) });
-    }
-  }
-
-  if (entries.length === 0) {
-    throw new Error("no agent credentials configured — set TOKENS_FILE or AUTH_TOKENS");
-  }
-
-  const seen = new Set<string>();
-  for (const e of entries) {
-    if (seen.has(e.token)) throw new Error(`duplicate token for ${e.name}`);
-    seen.add(e.token);
-  }
-  return entries;
-}
-
-export function loadConfig(): Config {
+export function loadConfig(tokens: TokenEntry[]): Config {
   const httpDomain = envStr("HTTP_DOMAIN", "tun.localhost").toLowerCase().replace(/^\.+/, "");
   const tcpPortMin = envInt("TCP_PORT_MIN", 20000);
   const tcpPortMax = envInt("TCP_PORT_MAX", 20099);
@@ -142,6 +75,9 @@ export function loadConfig(): Config {
 
   const scheme = envStr("PUBLIC_SCHEME", "https");
   if (scheme !== "http" && scheme !== "https") throw new Error("PUBLIC_SCHEME must be http or https");
+
+  const stateMaxMb = envInt("STATE_MAX_MB", 12);
+  if (stateMaxMb < 3) throw new Error("STATE_MAX_MB must be at least 3");
 
   return {
     controlPort: envInt("CONTROL_PORT", 8081),
@@ -175,16 +111,13 @@ export function loadConfig(): Config {
     healthLogFile: envStr("HEALTH_LOG_FILE", "health.log") || null,
     healthLogMaxLines: envInt("HEALTH_LOG_MAX_LINES", 10_000),
 
-    tokens: loadTokens(),
-  };
-}
+    stateDir: envStr("STATE_DIR", "state"),
+    stateMaxBytes: stateMaxMb * 1_000_000,
+    reservedSubdomains: envStr("RESERVED_SUBDOMAINS", "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
 
-/** `*` matches one label; a trailing `*` matches a prefix. */
-export function subdomainAllowed(patterns: string[] | undefined, subdomain: string): boolean {
-  if (!patterns || patterns.length === 0) return true;
-  return patterns.some((p) => {
-    if (p === "*") return true;
-    if (p.endsWith("*")) return subdomain.startsWith(p.slice(0, -1));
-    return p === subdomain;
-  });
+    tokens,
+  };
 }

@@ -1,15 +1,18 @@
 import { randomBytes } from "node:crypto";
 
-import { subdomainAllowed, type Config } from "./config.js";
+import type { Config } from "./config.js";
 import { health } from "./healthlog.js";
+import { tunnelKey } from "./keys.js";
 import { logger } from "./log.js";
 import type { AgentSession } from "./agent.js";
+import { State } from "./state.js";
+import { subdomainAllowed } from "./tokens.js";
 import { TunnelError, type OpenTunnelRequest, type Tunnel } from "./types.js";
 
 const log = logger("registry");
 
 /** Labels that would shadow the control plane or be confusing in URLs. */
-const RESERVED_SUBDOMAINS = new Set(["www", "api", "admin", "tunnel", "control", "status"]);
+const RESERVED_SUBDOMAINS = new Set(["www", "api", "admin", "tunnel", "control", "status", "tunnel-ui"]);
 const SUBDOMAIN_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
 const DEFAULT_MAX_TUNNELS = 32;
@@ -31,6 +34,7 @@ export class Registry {
   constructor(
     private readonly cfg: Config,
     private readonly bindTcp: TcpBinder,
+    private readonly state: State = State.memory(),
   ) {
     this.nextPortHint = cfg.tcpPortMin;
   }
@@ -78,7 +82,7 @@ export class Registry {
       if (!SUBDOMAIN_RE.test(sub)) {
         throw new TunnelError("bad_request", `subdomain ${JSON.stringify(sub)} is not a valid DNS label`);
       }
-      if (RESERVED_SUBDOMAINS.has(sub)) {
+      if (RESERVED_SUBDOMAINS.has(sub) || this.cfg.reservedSubdomains.includes(sub)) {
         throw new TunnelError("subdomain_forbidden", `${sub} is reserved`);
       }
       req.subdomain = sub;
@@ -111,6 +115,10 @@ export class Registry {
       totalConns: 0,
       bytesToAgent: 0,
       bytesFromAgent: 0,
+      counted: { bytesToAgent: 0, bytesFromAgent: 0, conns: 0 },
+      requestedPort: req.remotePort,
+      key: "",
+      paused: false,
     };
 
     if (req.subdomain) {
@@ -137,6 +145,9 @@ export class Registry {
       tunnel.subdomain = sub;
     }
 
+    tunnel.key = tunnelKey(tunnel);
+    tunnel.paused = this.state.policy.isPaused(tunnel.key);
+
     if (req.kind === "http") {
       this.bySubdomain.set(req.subdomain!, tunnel);
     } else {
@@ -149,6 +160,13 @@ export class Registry {
         this.byPort.delete(port);
         throw new TunnelError("port_taken", `cannot listen on ${port}: ${(err as Error).message}`);
       }
+      // Binding takes a moment, in which the agent may have gone or the tunnel been paused.
+      if (agent.isClosed) {
+        this.byPort.delete(port);
+        tunnel.listener?.close();
+        throw new TunnelError("agent_gone", "the agent disconnected while the port was opening");
+      }
+      tunnel.paused = this.state.policy.isPaused(tunnel.key);
     }
 
     this.byId.set(tunnel.id, tunnel);
@@ -221,6 +239,7 @@ export class Registry {
 
   close(tunnel: Tunnel): void {
     if (!this.byId.delete(tunnel.id)) return;
+    this.state.countTraffic(tunnel);
     // Only the HTTP tunnel owns the routing entry; a TCP tunnel may share its name.
     if (tunnel.kind === "http") this.bySubdomain.delete(tunnel.subdomain!);
     if (tunnel.publicPort !== undefined) this.byPort.delete(tunnel.publicPort);
@@ -234,6 +253,15 @@ export class Registry {
       agentId: tunnel.agent.id,
       agent: tunnel.agent.clientName,
     });
+  }
+
+  /** Applies a pause or resume to a live tunnel. The agent is not told and need not care. */
+  setPaused(key: string, paused: boolean): void {
+    for (const tunnel of this.byId.values()) {
+      if (tunnel.key !== key) continue;
+      tunnel.paused = paused;
+      if (paused) tunnel.agent.endStreams(tunnel);
+    }
   }
 
   closeAllFor(agent: AgentSession): void {

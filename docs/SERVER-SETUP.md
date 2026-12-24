@@ -3,6 +3,10 @@
 Everything below runs on your remote box. Budget about 30 minutes, most of it waiting for
 DNS to propagate.
 
+The server itself never needs administrator rights: with PM2 it is built, started and updated as your
+normal user. `sudo` appears only for one-time system setup (Node.js, the certificate, nginx, starting
+at boot) and for everything in the systemd option.
+
 Throughout, replace `example.com` with your domain. The layout this guide builds:
 
 | Hostname                | Purpose |
@@ -76,13 +80,7 @@ interpreter path in the unit file rather than relying on `node` being on `PATH`.
 
 ---
 
-## Step 2 — Code and directories
-
-Create the necessary directories:
-
-```bash
-sudo mkdir -p /var/log/uptunnel
-```
+## Step 2 — Code
 
 Get the repo onto the box — either clone it:
 
@@ -108,12 +106,12 @@ npm install --no-save typescript @types/node @types/ws
 npx tsc -p tsconfig.json
 ```
 
-`npm ci --omit=dev` installs the single runtime dependency (`ws`); the next line adds the
+`npm ci --omit=dev` installs the two runtime dependencies (`ws` and `lowdb`); the next line adds the
 compiler without recording it, then `tsc` produces `dist/`.
 
 **Prefer no toolchain on the server?** Run `npm install && npm run build` on your laptop and
 copy `server/dist/` up. The server only needs `dist/`, `package.json`, and `node_modules`
-containing `ws`.
+with those two.
 
 Sanity check the build:
 
@@ -163,7 +161,8 @@ chmod 600 ~/up-tunnel/server/tokens.json
 
 Per-token grants mean a compromised Pi can't hijack your laptop's subdomain.
 
-> Tokens are read **once at startup**. After editing, `sudo systemctl restart uptunnel`.
+> After editing the file by hand, restart the server, or press **Review and load** in the
+> [web UI](UI.md). The UI can also add, limit, replace and revoke tokens for you.
 
 ---
 
@@ -189,11 +188,12 @@ TOKENS_FILE=tokens.json
 
 ADMIN_HOST=127.0.0.1
 ADMIN_PORT=8082
+# Needed for the web UI and every control. Generate: openssl rand -hex 24
+ADMIN_TOKEN=
 
 LOG_LEVEL=info
 LOG_FORMAT=json
 
-HEALTH_LOG_FILE=/var/log/uptunnel/health.log
 HEALTH_LOG_MAX_LINES=10000
 HEARTBEAT_MISSES=10
 EOF
@@ -290,28 +290,30 @@ sudo systemctl enable --now uptunnel
 sudo systemctl status uptunnel --no-pager
 ```
 
-### Option B: Using PM2
-
-If you prefer PM2 to manage your Node.js processes:
+### Option B: Using PM2, without administrator rights
 
 ```bash
-# 1. Install PM2 globally if you haven't already
-sudo npm install -g pm2
+# 1. Install PM2 for your user only
+npm config set prefix ~/.local
+export PATH="$HOME/.local/bin:$PATH"     # add this line to ~/.profile too
+npm install -g pm2
 
-# 2. Start the server with the ecosystem file
+# 2. Build and start the server
 cd ~/up-tunnel/server
-pm2 start ecosystem.config.cjs
+npm run start:prod        # or start:prod:ui to start the web UI too, see UI.md
 
-# 3. Save the PM2 process list and configure it to start on boot
+# 3. Remember what is running
 pm2 save
-pm2 startup
 ```
+
+Starting at boot is the one part that needs an administrator, once. `pm2 startup` prints a `sudo`
+command to paste. Without it, run `pm2 resurrect` after a reboot.
 
 After pulling new code, one command rebuilds `dist/` and restarts the process on it:
 
 ```bash
 cd ~/up-tunnel/server
-npm run start:prod    # tsc -p tsconfig.json && pm2 startOrRestart ecosystem.config.cjs --update-env
+npm run start:prod    # npm install, build, then pm2 startOrRestart
 ```
 
 `startOrRestart` also covers the first run, so it works whether or not `uptunnel` is already
@@ -332,8 +334,11 @@ curl -sI https://tunnel.example.com/healthz # -> 200 through nginx
 sudo journalctl -u uptunnel -f              # live logs
 ```
 
+If you set `ADMIN_TOKEN`, add `-H "Authorization: Bearer $ADMIN_TOKEN"` to the `/status` commands.
+
 If `/healthz` answers on both localhost and through nginx, the server is done. Move on to
-[CLIENT-SETUP.md](CLIENT-SETUP.md).
+[CLIENT-SETUP.md](CLIENT-SETUP.md). To watch and control it from a browser, set up the
+[web UI](UI.md).
 
 ---
 
@@ -346,10 +351,15 @@ sudo journalctl -u uptunnel --since '1 hour ago' | grep -i error
 curl -s localhost:8082/status | jq '.tunnels[] | {public, target, openConns}'
 ```
 
-The admin API binds `127.0.0.1` with no auth. Reach it over your own SSH session, or set
-`ADMIN_TOKEN` and send `Authorization: Bearer <token>` if you must expose it.
+With PM2, use `pm2 restart uptunnel` and `pm2 logs uptunnel` instead.
+
+The admin API binds `127.0.0.1`. Without `ADMIN_TOKEN`, `/status` and `/healthz` answer anyone on the
+machine and nothing else works. With it, everything except `/healthz` needs
+`Authorization: Bearer <token>`. [UI.md](UI.md#admin-api-for-headless-servers) lists all endpoints.
 
 ### Upgrading
+
+With PM2: `git pull`, then `npm run start:prod` (or `start:prod:ui`) in `server/`. With systemd:
 
 ```bash
 cd ~/up-tunnel && git pull
@@ -371,6 +381,12 @@ than manual intervention on every device.
 | `HEARTBEAT_MS`    | 30000   | mobile/LTE devices get dropped too eagerly |
 | `HEARTBEAT_MISSES`| 10      | flaky links drop a pong now and then — each extra miss buys one more `HEARTBEAT_MS` of grace before the subdomain is freed. Lower it only if you need dead sessions reaped faster than the default ~5 minutes; agents reconnect on their own schedule regardless |
 
+### The state folder
+
+`STATE_DIR` (default `server/state/`, or `/var/lib/uptunnel` with the systemd unit) holds devices,
+traffic, visitors, blocks and alert settings as JSON. `STATE_MAX_MB` (default 12) caps its size. It
+contains visitor IPs, so git ignores it. See [UI.md](UI.md#your-data).
+
 ### The health log
 
 `HEALTH_LOG_FILE` (default `health.log` in the working directory, empty to disable) records the
@@ -385,11 +401,9 @@ rotation, because it is capped at `HEALTH_LOG_MAX_LINES` (default 10000) and tri
 newest 80%. The agents write a matching log of their own; see
 [CLIENT-SETUP.md](CLIENT-SETUP.md).
 
-The default is relative so a local `npm run dev` just works — no `sudo mkdir`, no write
-permission on `/var/log`. Under systemd the working directory is read-only
-(`ProtectSystem=strict`), so set an absolute path in the env file as the sample above does;
-the unit grants `ReadWritePaths=/var/log/uptunnel` to match. Read it with
-`tail -f /var/log/uptunnel/health.log`. If the configured path is not writable the server
+The default is relative, so with PM2 it is `server/health.log` and needs no special permission. Under
+systemd the working directory is read-only (`ProtectSystem=strict`), so the unit creates
+`/var/log/uptunnel/` and writes there instead. Read it with `tail -f /var/log/uptunnel/health.log`. If the configured path is not writable the server
 logs `health log unavailable` once and carries on without the file.
 
 `STREAM_WINDOW` is the main throughput knob. At 256 KiB with a 100 ms round trip you top out

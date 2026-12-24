@@ -1,0 +1,23 @@
+{
+  "name": "uptunnel-ui",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Optional web UI for the uptunnel server: status, traffic, visitors, controls and tokens",
+  "type": "module",
+  "engines": {
+    "node": ">=20.11"
+  },
+  "scripts": {
+    "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
+    "start": "node --env-file=.env dist/index.js",
+    "dev": "node --env-file=.env --import tsx --watch src/index.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --import tsx --test test/*.test.ts",
+    "start:prod": "npm install && npm run build && pm2 startOrRestart ecosystem.config.cjs --update-env"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}

@@ -10,6 +10,14 @@ User=ubuntu
 WorkingDirectory=/home/ubuntu/up-tunnel/server
 EnvironmentFile=/home/ubuntu/up-tunnel/server/.env
 ExecStart=/usr/bin/node dist/index.js
+# systemd creates /var/lib/uptunnel (devices, traffic, visitors, blocks, settings) and
+# /var/log/uptunnel, owned by User=. ProtectSystem=strict below makes everywhere else
+# read-only. A STATE_DIR or HEALTH_LOG_FILE line in .env would override these two.
+StateDirectory=uptunnel
+StateDirectoryMode=0700
+LogsDirectory=uptunnel
+Environment=STATE_DIR=/var/lib/uptunnel
+Environment=HEALTH_LOG_FILE=/var/log/uptunnel/health.log
 Restart=always
 RestartSec=2
 
@@ -18,8 +26,10 @@ RestartSec=2
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
-ProtectHome=yes
-ReadWritePaths=/var/log/uptunnel
+# read-only, not yes: the program itself lives under /home.
+ProtectHome=read-only
+# To change tokens from the web UI, the server must be able to write tokens.json:
+# ReadWritePaths=/home/ubuntu/up-tunnel/server
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes

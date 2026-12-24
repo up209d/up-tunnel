@@ -1,0 +1,8 @@
+# Configuration and secrets
+.env
+.env.*
+!.env.example
+
+# Personal data and local screenshots
+state/
+screenshots/

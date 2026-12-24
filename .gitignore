@@ -8,8 +8,17 @@ uptunnel.env
 
 # Agent bearer secrets. tokens.example.json is the committed template.
 tokens.json
+tokens.json.*
 tokens.*.json
 !tokens.example.json
+
+# Server state database (STATE_DIR): visitor IPs, devices, blocks, webhook settings.
+# Personal data, never commit. The server also drops a `*` .gitignore inside whatever
+# folder STATE_DIR names, so a custom location is covered too.
+state/
+*.uptunnel-backup.*
+# Local browser-test screenshots. Published guide images live in docs/images/.
+screenshots/
 
 # Client config — holds this device's token.
 up.yaml

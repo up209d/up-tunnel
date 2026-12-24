@@ -1,0 +1,45 @@
+/* One block per theme. To add one, copy a block and list its name in theme.js.
+ *
+ *   --g1 --g2 --g3   glows and swatches; any brightness
+ *   --b1 --b2 --b3   buttons and logo; white text sits on these, so keep them dark
+ *   --accent         links and active items; must be readable on the page
+ *   --s1 --s2        chart lines: to visitors, from visitors. These pairs were checked for
+ *                    colour-blind readers, so check any new pair the same way.
+ */
+:root, [data-theme="aurora"] {
+  --g1: #7c3aed; --g2: #3b82f6; --g3: #06b6d4;
+  --b1: #7c3aed; --b2: #2563eb; --b3: #0e7490;
+  --accent: #6d28d9; --s1: #7c3aed; --s2: #0891b2;
+}
+[data-theme="ocean"] {
+  --g1: #2563eb; --g2: #0ea5e9; --g3: #14b8a6;
+  --b1: #1d4ed8; --b2: #0369a1; --b3: #0f766e;
+  --accent: #1d4ed8; --s1: #2563eb; --s2: #0d9488;
+}
+[data-theme="sunset"] {
+  --g1: #f97316; --g2: #ec4899; --g3: #8b5cf6;
+  --b1: #c2410c; --b2: #be185d; --b3: #7e22ce;
+  --accent: #9d174d; --s1: #ea580c; --s2: #9333ea;
+}
+[data-theme="forest"] {
+  --g1: #059669; --g2: #22c55e; --g3: #84cc16;
+  --b1: #047857; --b2: #15803d; --b3: #4d7c0f;
+  --accent: #166534; --s1: #15803d; --s2: #2563eb;
+}
+[data-theme="rose"] {
+  --g1: #ec4899; --g2: #d946ef; --g3: #8b5cf6;
+  --b1: #be185d; --b2: #a21caf; --b3: #7e22ce;
+  --accent: #a21caf; --s1: #db2777; --s2: #4f46e5;
+}
+[data-theme="mono"] {
+  --g1: #64748b; --g2: #94a3b8; --g3: #a1a1aa;
+  --b1: #3f3f46; --b2: #475569; --b3: #52525b;
+  --accent: #334155; --s1: #2f5fa8; --s2: #b45309;
+}
+
+[data-mode="dark"] { --accent: #c4b5fd; --s1: #8b6cf6; --s2: #0e9fbf; }
+[data-mode="dark"][data-theme="ocean"] { --accent: #7dd3fc; --s1: #3b82f6; --s2: #0fa394; }
+[data-mode="dark"][data-theme="sunset"] { --accent: #fdba74; --s1: #e8661f; --s2: #a855f7; }
+[data-mode="dark"][data-theme="forest"] { --accent: #86efac; --s1: #16a34a; --s2: #4f7ff0; }
+[data-mode="dark"][data-theme="rose"] { --accent: #f9a8d4; --s1: #e0418a; --s2: #6366f1; }
+[data-mode="dark"][data-theme="mono"] { --accent: #cbd5e1; --s1: #5b83c4; --s2: #c47a1a; }

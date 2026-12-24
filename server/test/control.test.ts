@@ -36,6 +36,9 @@ const cfg: Config = {
   maxHttpHeadBytes: 32 * 1024,
   healthLogFile: null,
   healthLogMaxLines: 1000,
+  stateDir: "",
+  stateMaxBytes: 12 * 1024 * 1024,
+  reservedSubdomains: [],
   tokens: [
     { token: TOKEN, name: "pc" },
     { token: OTHER_TOKEN, name: "other", subdomains: ["other", "shared"] },

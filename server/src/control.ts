@@ -5,8 +5,9 @@ import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
 
 import { AgentSession } from "./agent.js";
-import type { Config, TokenEntry } from "./config.js";
+import type { Config } from "./config.js";
 import { health } from "./healthlog.js";
+import { cleanText } from "./keys.js";
 import { logger } from "./log.js";
 import {
   FrameType,
@@ -17,6 +18,9 @@ import {
   type Frame,
 } from "./protocol.js";
 import type { Registry } from "./registry.js";
+import { State } from "./state.js";
+import type { EndReason } from "./stats.js";
+import type { TokenEntry } from "./tokens.js";
 import { TunnelError } from "./types.js";
 
 const log = logger("control");
@@ -27,6 +31,9 @@ const HELLO_TIMEOUT_MS = 10_000;
 const CLOSE_BAD_REQUEST = 4000;
 const CLOSE_UNAUTHORIZED = 4001;
 const CLOSE_BAD_VERSION = 4002;
+/** Not 4001: agents give up for good on that one, and an unblocked device should return. */
+const CLOSE_BLOCKED = 4003;
+const CLOSE_RECONNECT = 4004;
 
 /** Constant-time token comparison over SHA-256 digests, so lengths never leak. */
 function tokenMatches(candidate: string, known: string): boolean {
@@ -64,6 +71,7 @@ export class ControlPlane {
   constructor(
     private readonly cfg: Config,
     private readonly registry: Registry,
+    private readonly state: State = State.memory(),
   ) {
     this.wss = new WebSocketServer({
       noServer: true,
@@ -119,6 +127,9 @@ export class ControlPlane {
 
     ws.on("pong", () => {
       misses = 0;
+      if (session && pingSentAt) {
+        this.state.stats.latency(session.tokenName, session.clientName, Date.now() - pingSentAt);
+      }
       health("agent pong", {
         agentId: session?.id,
         name: session?.clientName,
@@ -165,12 +176,12 @@ export class ControlPlane {
       session.handleFrame(frame);
     });
 
-    const teardown = () => {
+    let heartbeatLost = false;
+    const teardown = (code?: number) => {
       clearTimeout(helloTimer);
-      if (session) {
-        this.sessions.delete(session);
-        session.destroy();
-      }
+      session?.destroy(
+        heartbeatLost ? "heartbeat_lost" : code === 1000 || code === 1001 ? "agent_stopped" : "connection_lost",
+      );
     };
 
     ws.on("close", (code, reason) => {
@@ -183,7 +194,7 @@ export class ControlPlane {
         code,
         reason: reason.toString() || undefined,
       });
-      teardown();
+      teardown(code);
     });
     ws.on("error", (err) => {
       log.warn("websocket error", { remoteAddr, err: err.message });
@@ -217,6 +228,7 @@ export class ControlPlane {
           uptimeSec: Math.round((Date.now() - openedAt) / 1000),
         });
         clearInterval(ping);
+        heartbeatLost = true;
         ws.terminate();
         return;
       }
@@ -268,18 +280,46 @@ export class ControlPlane {
         name: cleanLabel(body.name, 64),
         reason: "unauthorized",
       });
+      this.state.stats.event(
+        { type: "rejected", device: cleanText(body.name, 64) || undefined, detail: remoteAddr.slice(0, 64) },
+        true,
+      );
       this.reject(ws, CLOSE_UNAUTHORIZED, "unauthorized", "token not recognised");
+      return null;
+    }
+
+    const name = cleanText(body.name, 64) || token.name;
+    if (this.state.policy.isBlocked(token.name, name)) {
+      log.info("refused a blocked device", { name, token: token.name, remoteAddr });
+      health("agent rejected", { remoteAddr, name, token: token.name, reason: "blocked" });
+      this.state.stats.event({ type: "blocked_attempt", token: token.name, device: name }, true);
+      this.reject(ws, CLOSE_BLOCKED, "blocked", "this device is blocked on the server");
       return null;
     }
 
     const session = new AgentSession(ws, token, remoteAddr, this.cfg, {
       onOpenTunnel: (agent, req) => void this.openTunnel(agent, req),
       onCloseTunnel: (agent, req) => this.closeTunnel(agent, req),
-      onClosed: (agent) => this.registry.closeAllFor(agent),
+      onStreamClosed: (tunnel, stream, visitor) => {
+        this.state.countTraffic(tunnel);
+        if (!this.state.settings.data.visitorLog) return;
+        this.state.visitors.add({
+          ...visitor,
+          tunnel: this.registry.publicAddress(tunnel),
+          durationMs: Date.now() - stream.openedAt,
+          bytesIn: stream.bytesToAgent,
+          bytesOut: stream.bytesFromAgent,
+        });
+      },
+      onClosed: (agent, reason) => {
+        this.sessions.delete(agent);
+        this.registry.closeAllFor(agent);
+        this.state.stats.disconnected(agent.tokenName, agent.clientName, reason);
+      },
     });
 
-    if (typeof body.name === "string" && body.name) session.clientName = body.name;
-    if (typeof body.client === "string" && body.client) session.clientVersion = body.client;
+    session.clientName = name;
+    session.clientVersion = cleanText(body.client, 64) || session.clientVersion;
     // Agent-supplied and therefore untrusted: recorded for humans, never used
     // for routing or auth. Bounded so a hostile agent cannot bloat the log.
     session.lanIp = cleanLabel(body.lanIp, 45);
@@ -291,6 +331,14 @@ export class ControlPlane {
     this.evictPrevious(session);
 
     this.sessions.add(session);
+    this.state.stats.connected({
+      token: token.name,
+      name,
+      remoteAddr,
+      lanIp: session.lanIp,
+      lanPort: session.lanPort,
+      client: session.clientVersion,
+    });
     session.send(
       encodeControl(FrameType.HelloOk, {
         agentId: session.id,
@@ -355,7 +403,6 @@ export class ControlPlane {
         previousUptimeSec: Math.round((Date.now() - old.connectedAt) / 1000),
         previousTunnels: old.tunnels.size,
       });
-      this.sessions.delete(old);
       old.evict();
     }
   }
@@ -379,6 +426,12 @@ export class ControlPlane {
       const code = err instanceof TunnelError ? err.code : "bad_request";
       const message = (err as Error).message;
       agent.logger.warn("tunnel request rejected", { code, message });
+      if (code !== "agent_gone") {
+        this.state.stats.event(
+          { type: "tunnel_refused", token: agent.tokenName, device: agent.clientName, detail: message.slice(0, 200) },
+          true,
+        );
+      }
       agent.send(encodeControl(FrameType.Error, { reqId, code, message }));
     }
   }
@@ -395,6 +448,34 @@ export class ControlPlane {
     this.registry.close(tunnel);
   }
 
+  /** Drops one device; it reconnects by itself. False if it was not connected. */
+  reconnect(token: string, name: string): boolean {
+    return this.dismissDevice(token, name, CLOSE_RECONNECT, "reconnect_requested", "reconnect_requested");
+  }
+
+  /** Drops one device that policy now refuses. */
+  dropBlocked(token: string, name: string): boolean {
+    return this.dismissDevice(token, name, CLOSE_BLOCKED, "blocked", "blocked");
+  }
+
+  private dismissDevice(token: string, name: string, code: number, message: string, reason: EndReason): boolean {
+    let found = false;
+    for (const s of [...this.sessions]) {
+      if (s.tokenName !== token || s.clientName !== name) continue;
+      s.dismiss(code, message, reason);
+      found = true;
+    }
+    return found;
+  }
+
+  /** Drops every device on a token whose grants changed or were withdrawn. */
+  dropToken(token: TokenEntry, reason: "token_revoked" | "token_changed"): void {
+    for (const s of [...this.sessions]) {
+      if (s.token !== token) continue;
+      s.dismiss(reason === "token_revoked" ? CLOSE_UNAUTHORIZED : CLOSE_RECONNECT, reason, reason);
+    }
+  }
+
   listen(): Promise<void> {
     return new Promise((resolve, reject) => {
       this.http.once("error", reject);
@@ -407,8 +488,13 @@ export class ControlPlane {
     });
   }
 
+  /** Ends every session. Separate from close() so state can be saved before waiting on sockets. */
+  dismissAll(): void {
+    for (const session of [...this.sessions]) session.dismiss(1001, "server_shutdown", "server_stopped");
+  }
+
   async close(): Promise<void> {
-    for (const session of [...this.sessions]) session.close(1001, "server_shutdown");
+    this.dismissAll();
     await new Promise<void>((resolve) => this.http.close(() => resolve()));
   }
 }

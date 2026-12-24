@@ -16,6 +16,12 @@ export interface Tunnel {
   subdomain?: string;
   /** Set for kind === "tcp": the public port the server listens on. */
   publicPort?: number;
+  /** The port the agent asked for, if any. Unlike publicPort it is the same every session. */
+  requestedPort?: number;
+  /** Stable identity across sessions; see keys.ts. */
+  key: string;
+  /** Registered but refusing visitors, because an operator paused it. */
+  paused: boolean;
   /** Where the *agent* will connect locally. Informational on the server. */
   target: { host: string; port: number };
   createdAt: number;
@@ -25,6 +31,8 @@ export interface Tunnel {
   totalConns: number;
   bytesToAgent: number;
   bytesFromAgent: number;
+  /** How much of the three totals above has already gone into the traffic history. */
+  counted: { bytesToAgent: number; bytesFromAgent: number; conns: number };
 }
 
 export interface OpenTunnelRequest {

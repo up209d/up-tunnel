@@ -75,8 +75,18 @@ Server replies:
       "httpDomain": "tun.example.com", "serverVersion": "0.1.0"}
 ```
 
-On failure the server sends `ERROR` and closes with code `4001` (`unauthorized`),
-`4002` (`bad_version`), or `4000` (`bad_request`).
+On failure the server sends `ERROR` and closes with one of these codes:
+
+| Close code | `ERROR` code | What an agent should do |
+|---|---|---|
+| `4000` | `bad_request` | Retry with backoff |
+| `4001` | `unauthorized` | Stop. The token is wrong, revoked or replaced |
+| `4002` | `bad_version` | Stop. One side needs an update |
+| `4003` | `blocked` | Retry with backoff. An administrator blocked this device and may unblock it |
+
+The server may also close a session that is already open: `4001` when its token is revoked or
+replaced, `4003` when the device is blocked, and `4004` when an administrator asks for a reconnect or
+changes the token's limits. After `4004`, reconnect as after any lost connection.
 
 `streamWindow` is the initial per-stream, per-direction credit in bytes. An agent MUST
 honour whatever the server advertises.
@@ -127,7 +137,7 @@ Failure carries the `reqId` so the agent can match it:
 0x03 {"reqId": "1", "code": "subdomain_taken", "message": "laptop is in use"}
 ```
 
-Error codes: `unauthorized`, `bad_version`, `bad_request`, `subdomain_taken`,
+Error codes: `unauthorized`, `bad_version`, `bad_request`, `blocked`, `subdomain_taken`,
 `subdomain_forbidden`, `port_taken`, `port_forbidden`, `no_ports_available`,
 `too_many_tunnels`.
 

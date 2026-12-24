@@ -21,7 +21,7 @@ export class TcpFrontend {
 
     return new Promise((resolve, reject) => {
       const server = createServer((socket) => {
-        if (tunnel.agent.isClosed) {
+        if (tunnel.agent.isClosed || tunnel.paused) {
           socket.destroy();
           return;
         }

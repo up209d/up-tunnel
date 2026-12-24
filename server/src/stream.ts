@@ -36,6 +36,11 @@ export class Stream {
   private receivedEof = false;
   private finished = false;
 
+  /** This connection's own share of the tunnel's totals, for the visitor log. */
+  bytesToAgent = 0;
+  bytesFromAgent = 0;
+  readonly openedAt = Date.now();
+
   constructor(
     readonly id: number,
     private readonly socket: Socket,
@@ -58,6 +63,7 @@ export class Stream {
   private onSocketData(chunk: Buffer): void {
     if (this.finished || this.sentEof) return;
     this.counters.bytesToAgent += chunk.length;
+    this.bytesToAgent += chunk.length;
     this.peer.send(encodeStreamData(this.id, chunk));
 
     this.sendCredit -= chunk.length;
@@ -88,6 +94,7 @@ export class Stream {
   onData(payload: Buffer): void {
     if (this.finished || this.receivedEof) return;
     this.counters.bytesFromAgent += payload.length;
+    this.bytesFromAgent += payload.length;
     const flushed = this.socket.write(payload);
     this.recvUnacked += payload.length;
     // Ack only once the socket has taken the bytes, otherwise credit stops meaning

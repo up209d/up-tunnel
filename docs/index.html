@@ -1,3 +1,7 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>up-tunnel — setup guide</title>
 
 <style>
@@ -413,6 +417,7 @@
   .note.warn .note-t { color: var(--alert); }
 
   /* ── tables ───────────────────────────────────────────────── */
+  main img { display: block; max-width: 100%; height: auto; margin: 1.1rem 0 1.5rem; border: 1px solid var(--rule); border-radius: 10px; }
   .tw { overflow-x: auto; margin: 1.1rem 0 1.5rem; }
   table {
     border-collapse: collapse;
@@ -585,6 +590,7 @@
       <li><a href="#lifetime">Staying connected</a></li>
       <li><a href="#recipes">Recipes</a></li>
       <li><a href="#examples">Worked examples</a></li>
+      <li><a href="#ui">Web UI</a></li>
       <li><a href="#ops">Running it</a></li>
       <li><a href="#trouble">Troubleshooting</a></li>
       <li><a href="#reference">Reference</a></li>
@@ -631,6 +637,10 @@
       <p class="lede">All eight steps run on the EC2 box, except the DNS records in step 0 which
       you create at your domain registrar. Budget about 30 minutes, most of it waiting for DNS
       to propagate.</p>
+      <p>The server itself never needs administrator rights: with PM2 it is built, started and
+      updated as your normal user. <code>sudo</code> appears only for one-time system setup
+      (Node.js, the certificate, nginx, starting at boot) and for everything in the systemd
+      option.</p>
 
       <div class="step">
         <div class="step-n">0</div>
@@ -699,12 +709,10 @@ node --version        <span class="c"># expect v22.x — anything &gt;= 20 works
       <div class="step">
         <div class="step-n">2</div>
         <div class="step-body">
-          <h3 class="step-h">A service user, and the code</h3>
+          <h3 class="step-h">Get the code</h3>
           <div class="cmd" data-where="server">
             <div class="cmd-head"><span class="loc">on the server</span><button class="copy">Copy</button></div>
-<pre><code>sudo mkdir -p /var/log/uptunnel
-
-git clone https://github.com/your/up-tunnel ~/up-tunnel</code></pre>
+<pre><code>git clone https://github.com/your/up-tunnel ~/up-tunnel</code></pre>
           </div>
           <p>No repository yet? Push it from your laptop instead:</p>
           <div class="cmd" data-where="device">
@@ -728,15 +736,15 @@ npx tsc -p tsconfig.json
 
 ls ~/up-tunnel/server/dist/index.js   <span class="c"># should exist</span></code></pre>
           </div>
-          <p><code>npm ci --omit=dev</code> installs the one runtime dependency
-          (<code>ws</code>); the next line adds the compiler without recording it in
+          <p><code>npm ci --omit=dev</code> installs the two runtime
+          dependencies (<code>ws</code> and <code>lowdb</code>); the next line adds the compiler without recording it in
           <code>package.json</code>.</p>
           <div class="note">
             <span class="note-t">Alternative</span>
             <p>Don't want a toolchain on the server? Run <code>npm install &amp;&amp; npm run
             build</code> on your laptop and copy <code>server/dist/</code> up. The server only
             needs <code>dist/</code>, <code>package.json</code>, and a
-            <code>node_modules</code> containing <code>ws</code>.</p>
+            <code>node_modules</code> with those two.</p>
           </div>
         </div>
       </div>
@@ -787,9 +795,10 @@ chmod 600 ~/up-tunnel/server/tokens.json</code></pre>
           the per-token grants stop a compromised Pi from hijacking your laptop's subdomain.</p>
           <div class="note warn">
             <span class="note-t">Remember</span>
-            <p><strong>Tokens are read once, at startup.</strong> After editing this file run
-            <code>sudo systemctl restart uptunnel</code> or the new device will be rejected as
-            <code>unauthorized</code>.</p>
+            <p><strong>After editing this file by hand, restart the server,</strong> or press
+            <strong>Review and load</strong> in the <a href="#ui">web UI</a>. Until then the new
+            device is rejected as <code>unauthorized</code>. The UI can also add, limit, replace
+            and revoke tokens for you.</p>
           </div>
         </div>
       </div>
@@ -819,9 +828,14 @@ TOKENS_FILE=tokens.json
 
 ADMIN_HOST=127.0.0.1
 ADMIN_PORT=8082
+# Needed for the web UI and every control. Generate: openssl rand -hex 24
+ADMIN_TOKEN=
 
 LOG_LEVEL=info
 LOG_FORMAT=json
+
+HEALTH_LOG_MAX_LINES=10000
+HEARTBEAT_MISSES=10
 EOF
 chmod 600 ~/up-tunnel/server/.env</code></pre>
           </div>
@@ -927,15 +941,24 @@ sudo systemctl enable --now uptunnel
 sudo systemctl status uptunnel --no-pager</code></pre>
           </div>
 
-          <h4>Option B: Using PM2</h4>
+          <h4>Option B: Using PM2, without administrator rights</h4>
           <div class="cmd" data-where="server">
             <div class="cmd-head"><span class="loc">on the server</span><button class="copy">Copy</button></div>
-<pre><code>sudo npm install -g pm2
+<pre><code><span class="c"># 1. Install PM2 for your user only</span>
+npm config set prefix ~/.local
+export PATH="$HOME/.local/bin:$PATH"     <span class="c"># add this line to ~/.profile too</span>
+npm install -g pm2
+
+<span class="c"># 2. Build and start the server</span>
 cd ~/up-tunnel/server
-pm2 start ecosystem.config.cjs
-pm2 save
-pm2 startup</code></pre>
+npm run start:prod        <span class="c"># or start:prod:ui to start the web UI too</span>
+
+<span class="c"># 3. Remember what is running</span>
+pm2 save</code></pre>
           </div>
+          <p>Starting at boot is the one part that needs an administrator, once.
+          <code>pm2 startup</code> prints a <code>sudo</code> command to paste. Without it, run
+          <code>pm2 resurrect</code> after a reboot.</p>
 
           <h4>Verify</h4>
           <div class="cmd" data-where="server">
@@ -946,8 +969,12 @@ curl -sI https://tunnel.example.com/healthz  <span class="c"># -&gt; 200, throug
 sudo journalctl -u uptunnel -f               <span class="c"># live logs (if using systemd)</span>
 <span class="c"># or: pm2 logs uptunnel                      # live logs (if using PM2)</span></code></pre>
           </div>
+          <p>If you set <code>ADMIN_TOKEN</code>, add
+          <code>-H "Authorization: Bearer $ADMIN_TOKEN"</code> to the <code>/status</code>
+          command.</p>
           <p>If <code>/healthz</code> answers both on localhost and through nginx, the server is
-          finished. On to the client.</p>
+          finished. On to the client. To watch and control it from a browser, set up the
+          <a href="#ui">web UI</a>.</p>
         </div>
       </div>
     </section>
@@ -1421,7 +1448,7 @@ uptunnel tcp 192.168.1.50:443 --remote-port 20043 --subdomain nas</code></pre>
 <li>The agent is installed, and <code>UPTUNNEL_SERVER</code> and <code>UPTUNNEL_TOKEN</code> are set.</li>
 <li>The device's token allows the subdomain and port used. If it doesn't, you'll see
 <code>subdomain_forbidden</code> or <code>port_forbidden</code>; change the grant in the server's <code>tokens.json</code> and
-restart the server.</li>
+restart the server, or change it under <strong>Tokens</strong> in the <a href="#ui">web UI</a>.</li>
 </ul>
 <p>Agent IDs, times and IP addresses will differ on your machine.</p>
 
@@ -1805,7 +1832,8 @@ For example, port 20005 gives:</p>
 </div>
 <p><strong>How it works.</strong> The server checks each request against the token that made it. The agent doesn't
 retry this error, because asking again won't change the answer.</p>
-<p><strong>If it goes wrong.</strong> Edits to <code>tokens.json</code> do nothing until you restart the server. If two tokens
+<p><strong>If it goes wrong.</strong> Edits to <code>tokens.json</code> do nothing until you restart the server, or press <strong>Review and load</strong>
+in the <a href="#ui">web UI</a>. If two tokens
 are both allowed the same name, the first to connect gets it and the other sees:</p>
 <div class="cmd">
 <div class="cmd-head"><span class="loc">what you see</span><button class="copy">Copy</button></div>
@@ -1853,6 +1881,8 @@ installed as a service. See "Run it as a service" in <a href="#client">Install a
   "openConns": 1
 }</code></pre>
 </div>
+<p>If you have set <code>ADMIN_TOKEN</code>, add <code>-H "Authorization: Bearer $ADMIN_TOKEN"</code>. The
+<a href="#ui">web UI</a> shows the same, plus devices that are offline.</p>
 <p><strong>How it works.</strong> The server lists only tunnels that are registered at this moment, and
 <code>openConns</code> counts the connections open through each one.</p>
 <p><strong>If it goes wrong.</strong></p>
@@ -2001,6 +2031,558 @@ them:</p>
 <p><strong>Good to know.</strong> Everyone shares one secret, so to remove one person you change it for all. Scripts on
 your own site can read the cookie. If you need real user accounts, put a login in the app itself.</p>
 </details>
+
+<details>
+<summary>18. Find out why a device keeps dropping</summary>
+<p><strong>Scenario.</strong> <code>pi-garage</code> feels unreliable. You want to know whether the problem is its Wi-Fi, its
+power, or the server. You need the <a href="#ui">web UI</a> for this example and the next six.</p>
+<p><strong>In the web UI</strong></p>
+<ol>
+<li>Open <strong>Devices</strong> and look at the drops and availability of <code>pi-garage</code>.</li>
+<li>Click its name, and read the timeline and the list of sessions.</li>
+</ol>
+<p><strong>What to expect.</strong> Each session shows when it started, how long it lasted and why it ended:</p>
+<div class="tw"><table>
+<thead><tr><th>Reason</th><th>What it usually means</th></tr></thead>
+<tbody>
+<tr><td>The connection was lost</td><td>The network or power went away suddenly</td></tr>
+<tr><td>It stopped answering</td><td>The device went silent, typically weak Wi-Fi or sleep mode</td></tr>
+<tr><td>The agent was stopped</td><td>Someone, or its service manager, stopped the agent</td></tr>
+<tr><td>The server restarted</td><td>Nothing wrong with the device</td></tr>
+</tbody></table></div>
+<p>Many short sessions ending in "The connection was lost" at random times point at the network. The same time
+every day points at something scheduled, such as a router restart.</p>
+<p><strong>How it works.</strong> The server notes every connect and disconnect, even while the UI is off. Reconnects
+after a server restart are counted separately, and time when the server was down doesn't lower
+availability.</p>
+<p><strong>If it goes wrong.</strong> The history starts on the day you install this version, so a new installation
+has little to show. If the device was renamed, its earlier history is under the old name.</p>
+</details>
+
+<details>
+<summary>19. Cut off a device, then let it back in</summary>
+<p><strong>Scenario.</strong> <code>pi-garage</code> is sending far too much traffic. You want it off now, and back once you've
+fixed it, without going to the garage.</p>
+<p><strong>In the web UI</strong></p>
+<ol>
+<li>Open <strong>Devices</strong> and press <strong>Block</strong> next to <code>pi-garage</code>.</li>
+<li>When it's fixed, press <strong>Unblock</strong>.</li>
+</ol>
+<p><strong>What to expect.</strong> Its addresses stop working at once. The agent keeps running and says:</p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">what you see</span><button class="copy">Copy</button></div>
+<pre><code>10:31:46 WARN  disconnected: handshake failed: blocked this device is blocked on the server
+10:31:46 INFO  reconnecting in 1s</code></pre>
+</div>
+<p>After you unblock it, it comes back by itself at its next try, about a minute later at most.</p>
+<div class="cmd" data-where="server">
+<div class="cmd-head"><span class="loc">on a headless server</span><button class="copy">Copy</button></div>
+<pre><code>curl -s -H "Authorization: Bearer $ADMIN_TOKEN" localhost:8082/devices/block \
+  -d '{"token":"raspberry-pi","name":"pi-garage"}'</code></pre>
+</div>
+<p><strong>How it works.</strong> The server refuses that token and device name together. The refusal has its own code,
+<code>blocked</code>, which agents treat as temporary. The block is saved, so a server restart doesn't lift it.</p>
+<p><strong>If it goes wrong.</strong> If the device comes back under another name, someone changed its <code>--name</code>. A
+block only covers the name. Revoke the token instead.</p>
+</details>
+
+<details>
+<summary>20. Take a site offline for a while</summary>
+<p><strong>Scenario.</strong> <code>https://shop.tun.example.com</code> needs an hour of maintenance. SSH through the same device
+must keep working.</p>
+<p><strong>In the web UI</strong></p>
+<ol>
+<li>Open <strong>Tunnels</strong> and press <strong>Pause</strong> next to <code>shop</code>.</li>
+<li>Press <strong>Resume</strong> when you're done.</li>
+</ol>
+<p><strong>What to expect.</strong> Visitors get an error page with status 503:</p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">what you see</span><button class="copy">Copy</button></div>
+<pre><code>503 Service Unavailable
+shop.tun.example.com is paused right now. Try again later.</code></pre>
+</div>
+<p>The device stays online and its other tunnels carry on. Resume works at once.</p>
+<p><strong>How it works.</strong> The tunnel stays registered, so nobody else can take the name. The server cuts the
+connections that are open and turns away new ones itself, without telling the agent.</p>
+<p><strong>If it goes wrong.</strong> A paused TCP tunnel can't show a message. Visitors only see the connection close.
+A pause also survives restarts, so if a tunnel is mysteriously closed, look for the <strong>Paused</strong> label.</p>
+</details>
+
+<details>
+<summary>21. Add a new device</summary>
+<p><strong>Scenario.</strong> You bought another Raspberry Pi. It should only be able to use <code>attic</code> and ports 20040 to
+20049.</p>
+<p><strong>In the web UI</strong></p>
+<ol>
+<li>Open <strong>Tokens</strong> and press <strong>Add token</strong>.</li>
+<li>Name it <code>pi-attic</code>, and enter the subdomain <code>attic</code> and the ports 20040 to 20049.</li>
+<li>Copy the settings it shows. The secret is shown only this once.</li>
+</ol>
+<div class="cmd" data-where="device">
+<div class="cmd-head"><span class="loc">on the new pi · up.yaml</span><button class="copy">Copy</button></div>
+<pre><code>server: wss://tunnel.example.com/control
+token: THE_SECRET_YOU_COPIED
+name: pi-attic
+tunnels:
+  - name: web
+    kind: http
+    subdomain: attic
+    target: 8080</code></pre>
+</div>
+<div class="cmd" data-where="device">
+<div class="cmd-head"><span class="loc">on the new pi</span><button class="copy">Copy</button></div>
+<pre><code>uptunnel --config up.yaml</code></pre>
+</div>
+<p><strong>What to expect.</strong> The Pi appears under <strong>Devices</strong> within seconds. No server restart, and no other
+device is disturbed.</p>
+<p><strong>How it works.</strong> The UI adds the token to <code>tokens.json</code> and the server uses it immediately.</p>
+<p><strong>If it goes wrong.</strong> If <strong>Add token</strong> is unavailable, <code>tokens.json</code> was edited by hand and is waiting
+to be loaded. Press <strong>Review and load</strong> first. If you lost the secret, use <strong>Replace secret</strong>.</p>
+</details>
+
+<details>
+<summary>22. A token leaked</summary>
+<p><strong>Scenario.</strong> You pushed <code>up.yaml</code> to a public repository. Anyone can now connect as your laptop.</p>
+<p><strong>In the web UI</strong></p>
+<ol>
+<li>Open <strong>Tokens</strong> and press <strong>Replace secret</strong> next to <code>laptop</code>.</li>
+<li>Copy the new secret, put it in <code>up.yaml</code> on the laptop, and start the agent again.</li>
+</ol>
+<p><strong>What to expect.</strong> The old secret stops working at once, for you as well as for others. Every agent
+using it stops with:</p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">what you see</span><button class="copy">Copy</button></div>
+<pre><code>10:32:02 ERROR authentication failed — unauthorized: token not recognised</code></pre>
+</div>
+<p><strong>How it works.</strong> The name, limits and history stay, and only the secret changes. The server
+disconnects every device on that token. A wrong token can't fix itself, so agents exit instead of
+retrying.</p>
+<p><strong>If it goes wrong.</strong> Every device sharing the token needs the new secret. Under PM2 or systemd an agent
+is started again with the old secret and refused over and over, until you update it. Afterwards, check
+<strong>Activity</strong> for refused tokens, and <strong>Visitors</strong> for anything you don't recognise.</p>
+</details>
+
+<details>
+<summary>23. Get a message when a device goes offline</summary>
+<p><strong>Scenario.</strong> You want a Slack message when a device has been away for five minutes.</p>
+<p><strong>In the web UI</strong></p>
+<ol>
+<li>In Slack, create an incoming webhook and copy its address.</li>
+<li>Open <strong>Settings</strong>, turn on <strong>Send alerts</strong>, and paste the address.</li>
+<li>Replace the message body with the one below.</li>
+<li>Press <strong>Send test</strong>, then <strong>Save alerts</strong>.</li>
+</ol>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">message body</span><button class="copy">Copy</button></div>
+<pre><code>{ "text": "{{device}} is {{event}}. {{reason}}. Offline for {{offlineFor}}." }</code></pre>
+</div>
+<p><strong>What to expect.</strong> The test arrives at once. After that you get one message when a device has been away
+for five minutes, and one when it returns. Shorter drops stay silent.</p>
+<p><strong>How it works.</strong> The server fills in the placeholders and sends the request itself, so alerts also work
+while the UI is off. A failed delivery is tried three more times.</p>
+<p><strong>If it goes wrong.</strong> <strong>Send test</strong> shows the status the other side returned, and later failures are
+listed under <strong>Activity</strong>. If the whole server is down it can't send anything, so watch
+<code>https://tunnel.example.com/healthz</code> from somewhere else too. Settings for Discord, ntfy and n8n are in
+<a href="#ui">the Web UI section</a>.</p>
+</details>
+
+<details>
+<summary>24. See who visited a tunnel</summary>
+<p><strong>Scenario.</strong> You sent <code>https://demo.tun.example.com</code> to a client and wonder whether they opened it.</p>
+<p><strong>In the web UI</strong></p>
+<ol>
+<li>Open <strong>Visitors</strong>.</li>
+<li>Choose the <code>demo</code> tunnel, or type part of an IP address, path or browser name.</li>
+</ol>
+<p><strong>What to expect.</strong> One line per request, newest first, with the time, IP address, path, browser,
+duration and size. One page view is often dozens of lines, because every image and script is a request.</p>
+<p><strong>How it works.</strong> The server reads the first line of each request on its way through. Anything after <code>?</code>
+in an address is left out, since it often contains secrets. The oldest entries are deleted when the log
+is full.</p>
+<p><strong>If it goes wrong.</strong> If every visitor has the address <code>127.0.0.1</code>, nginx isn't passing on <code>X-Real-IP</code>;
+compare your configuration with <code>deploy/nginx/uptunnel.conf</code>. An SSH session or WebSocket appears only
+once it ends. If the list stays empty, check that the visitor log is on under <strong>Settings</strong>.</p>
+</details>
+    </section>
+
+    <section id="ui">
+<h2>Web UI</h2>
+<p>An optional web page for watching and controlling your tunnel server: which devices are online,
+how much traffic they carry, who visits, and buttons to reconnect, block, pause and manage tokens.</p>
+<img src="images/ui-overview.jpg" alt="The overview page" loading="lazy">
+<p>The UI is a separate program in the <code>ui/</code> folder. The server records everything and enforces every
+block by itself, so:</p>
+<ul>
+<li>the server runs fine without the UI ("headless"), and nothing is missed while the UI is off;</li>
+<li>stopping or crashing the UI never affects a tunnel;</li>
+<li>your agents need no update.</li>
+</ul>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">how it fits together</span><button class="copy">Copy</button></div>
+<pre><code>browser ──https──&gt; nginx ──&gt; uptunnel UI (127.0.0.1:8083) ──&gt; tunnel server admin API (127.0.0.1:8082)</code></pre>
+</div>
+
+
+<h3 id="ui-set-it-up">Set it up</h3>
+
+
+<h4 id="ui-what-needs-an-administrator-and-what-doesnt">What needs an administrator, and what doesn't</h4>
+<p>Installing, building, starting, updating and using the server and the UI all work as a normal user,
+on Linux, macOS and Windows. Every port is above 1024 and every file stays in the project folder.
+Only these steps around it need <code>sudo</code> or an administrator, once each:</p>
+<div class="tw"><table>
+<thead><tr><th>Step</th><th>Needed for</th><th>Without it</th></tr></thead>
+<tbody>
+<tr><td>nginx and a certificate</td><td>Opening the UI at a public <code>https://</code> address</td><td>Open it at <code>http://localhost:8083</code>, or through SSH</td></tr>
+<tr><td><code>pm2 startup</code></td><td>Starting by itself when the machine boots</td><td>Run <code>pm2 resurrect</code> after you log in</td></tr>
+<tr><td>Firewall rules</td><td>Reaching the server from other machines</td><td>Local use still works</td></tr>
+</tbody></table></div>
+
+<h4 id="ui-1-choose-two-passwords">1. Choose two passwords</h4>
+<p>In <code>server/.env</code>, set a long random <code>ADMIN_TOKEN</code>. The UI uses it to talk to the server, and you
+never type it:</p>
+<div class="cmd" data-where="server">
+<div class="cmd-head"><span class="loc">on the server</span><button class="copy">Copy</button></div>
+<pre><code>node -p "crypto.randomBytes(24).toString('hex')"</code></pre>
+</div>
+<p>Then create the UI's own settings:</p>
+<div class="cmd" data-where="server">
+<div class="cmd-head"><span class="loc">on the server</span><button class="copy">Copy</button></div>
+<pre><code>cd ~/up-tunnel/ui
+cp .env.example .env
+chmod 600 .env        # not on Windows</code></pre>
+</div>
+<p>Fill in <code>ui/.env</code>:</p>
+<div class="cmd" data-where="server">
+<div class="cmd-head"><span class="loc">ui/.env</span><button class="copy">Copy</button></div>
+<pre><code>UI_PASSWORD=something-long-only-you-know
+ADMIN_TOKEN=the-same-value-as-in-server/.env
+UI_ORIGIN=https://tunnel-ui.example.com,http://localhost:8083</code></pre>
+</div>
+<p><code>UI_ORIGIN</code> lists every address you open the UI at, exactly as the browser shows it. Logins and
+actions from any other address are refused.</p>
+<div class="note">
+<p>Once <code>ADMIN_TOKEN</code> is set, <code>/status</code> needs it too:
+<code>curl -H "Authorization: Bearer $ADMIN_TOKEN" localhost:8082/status</code></p>
+</div>
+
+
+<h4 id="ui-2-start-it">2. Start it</h4>
+<p>PM2 can be installed for your user only:</p>
+<div class="cmd" data-where="server">
+<div class="cmd-head"><span class="loc">on the server</span><button class="copy">Copy</button></div>
+<pre><code>npm install -g pm2</code></pre>
+</div>
+<p>If that says <code>EACCES</code>, npm is set to a system folder. Point it at your home folder and try again:</p>
+<div class="cmd" data-where="server">
+<div class="cmd-head"><span class="loc">on the server</span><button class="copy">Copy</button></div>
+<pre><code>npm config set prefix ~/.local
+export PATH="$HOME/.local/bin:$PATH"     # add this line to ~/.profile too
+npm install -g pm2</code></pre>
+</div>
+<p>Then, from <code>server/</code>, pick one:</p>
+<div class="tw"><table>
+<thead><tr><th>You want</th><th>Command</th></tr></thead>
+<tbody>
+<tr><td>Server only, headless</td><td><code>npm run start:prod</code></td></tr>
+<tr><td>Server and UI</td><td><code>npm run start:prod:ui</code></td></tr>
+<tr><td>UI only, server untouched</td><td><code>cd ../ui &amp;&amp; npm run start:prod</code></td></tr>
+<tr><td>Both, for local development</td><td><code>npm run dev:ui</code> (run <code>npm install</code> in both folders first)</td></tr>
+</tbody></table></div>
+<p>If systemd runs your server, use the UI-only command; the second one would start another server beside it.</p>
+<p>Each command installs, builds and starts, so run the same one again after a <code>git pull</code>. Starting or
+updating the server drops all tunnels for a few seconds; the UI-only command doesn't.</p>
+<div class="cmd" data-where="server">
+<div class="cmd-head"><span class="loc">on the server</span><button class="copy">Copy</button></div>
+<pre><code>pm2 save               # remember what is running
+pm2 stop uptunnel-ui   # go back to headless at any time</code></pre>
+</div>
+<p>Now open <code>http://localhost:8083</code>. If the server is another machine, forward the port first and open
+the same address:</p>
+<div class="cmd" data-where="server">
+<div class="cmd-head"><span class="loc">on the server</span><button class="copy">Copy</button></div>
+<pre><code>ssh -L 8083:127.0.0.1:8083 you@tunnel.example.com</code></pre>
+</div>
+<p>That's a complete, private setup. The next step is only for a public address.</p>
+
+<h4 id="ui-3-give-it-a-public-address">3. Give it a public address</h4>
+<p><strong>DNS.</strong> Add an A record for <code>tunnel-ui.example.com</code> pointing at the server. Skip this if a wildcard
+record already covers it.</p>
+<p><strong>Certificate.</strong> It must cover the name. <code>*.tun.example.com</code> does <strong>not</strong> cover
+<code>tunnel-ui.example.com</code>. Run the certbot command from <a href="#server">Install the server</a> again with
+the new name added:</p>
+<div class="cmd" data-where="server">
+<div class="cmd-head"><span class="loc">on the server</span><button class="copy">Copy</button></div>
+<pre><code>sudo certbot certonly --expand --manual --preferred-challenges dns \
+  -d tun.example.com -d '*.tun.example.com' -d tunnel.example.com -d tunnel-ui.example.com</code></pre>
+</div>
+<p><strong>nginx.</strong> Replace both names with yours:</p>
+<div class="cmd" data-where="server">
+<div class="cmd-head"><span class="loc">on the server</span><button class="copy">Copy</button></div>
+<pre><code>cd ~/up-tunnel
+sed 's/example\.com/YOURDOMAIN.com/g' deploy/nginx/uptunnel-ui.conf \
+  | sudo tee /etc/nginx/sites-available/uptunnel-ui &gt;/dev/null
+sudo ln -sf /etc/nginx/sites-available/uptunnel-ui /etc/nginx/sites-enabled/uptunnel-ui
+sudo nginx -t &amp;&amp; sudo systemctl reload nginx</code></pre>
+</div>
+
+<div class="note">
+<p><strong>Shortcut.</strong> A name under your tunnel domain, such as <code>ui.tun.example.com</code>, is already covered by
+the wildcard record and certificate, so only the nginx step is left. Add
+<code>RESERVED_SUBDOMAINS=ui</code> to <code>server/.env</code> so no device can claim the name. <code>tunnel-ui</code> is always
+reserved.</p>
+</div>
+<p>Check it:</p>
+<div class="cmd" data-where="server">
+<div class="cmd-head"><span class="loc">on the server</span><button class="copy">Copy</button></div>
+<pre><code>curl -s https://tunnel-ui.example.com/healthz     # -&gt; ok</code></pre>
+</div>
+
+
+<h3 id="ui-look-around">Look around</h3>
+
+<img src="images/ui-devices.jpg" alt="The devices page" loading="lazy">
+<div class="tw"><table>
+<thead><tr><th>Page</th><th>What it shows</th><th>What you can do</th></tr></thead>
+<tbody>
+<tr><td>Overview</td><td>Devices online, tunnels, connections, live and past traffic, recent activity, and how busy the server machine is</td><td></td></tr>
+<tr><td>Devices</td><td>Every device ever seen: status, availability, latency, addresses, connects and drops</td><td>Reconnect, block, unblock</td></tr>
+<tr><td>One device</td><td>Its tunnels, traffic, online and offline timeline, and why each session ended</td><td>The same</td></tr>
+<tr><td>Tunnels</td><td>Each public address, where it leads, and its traffic</td><td>Pause, resume</td></tr>
+<tr><td>Visitors</td><td>Time, IP, request, browser, duration and size</td><td>Search, clear</td></tr>
+<tr><td>Activity</td><td>Connects, drops, refused tokens, alerts, and every action taken here</td><td>Filter</td></tr>
+<tr><td>Tokens</td><td>Each token, its limits and the devices using it</td><td>Add, limit, replace, revoke, load a hand edit</td></tr>
+<tr><td>Settings</td><td>Alerts, visitor log, storage and appearance</td><td>Change them</td></tr>
+</tbody></table></div>
+<p>Press Ctrl+K (⌘K on a Mac) to jump to any device, tunnel or page. Numbers refresh every two seconds
+while the page is visible. On a chart, hover or use the arrow keys to read values, or switch to the
+table.</p>
+<img src="images/ui-device.jpg" alt="A device&#x27;s page" loading="lazy">
+
+
+<h4 id="ui-themes">Themes</h4>
+<p>The palette button at the top right offers Aurora, Ocean, Sunset, Forest, Rose and Mono, each in
+light, dark or automatic mode. Your browser remembers the choice.</p>
+<img src="images/ui-theme.jpg" alt="The theme menu, in the Sunset theme" loading="lazy">
+<p>To add your own theme, copy a block in <code>ui/public/themes.css</code>, rename it, and add its name to the
+list in <code>ui/public/theme.js</code>. White text sits on <code>--b1</code>, <code>--b2</code> and <code>--b3</code>, so keep those dark.</p>
+
+<h3 id="ui-controls-what-happens-when-you-press-each-button">Controls: what happens when you press each button</h3>
+<div class="tw"><table>
+<thead><tr><th>Button</th><th>On the server</th><th>What the agent does</th><th>Undo</th></tr></thead>
+<tbody>
+<tr><td>Reconnect</td><td>Drops the session</td><td>Comes back by itself, usually within seconds</td><td>Not needed</td></tr>
+<tr><td>Block</td><td>Drops the device and refuses its token + name, even after a restart</td><td>Keeps running and retrying, at most about once a minute</td><td>Unblock. It returns at its next try</td></tr>
+<tr><td>Pause</td><td>Cuts live connections. Visitors get a 503 page, or a closed connection for TCP</td><td>Nothing. It doesn't know</td><td>Resume, effective at once</td></tr>
+<tr><td>Edit limits</td><td>Drops every device on the token once</td><td>Reconnects under the new limits</td><td>Edit again</td></tr>
+<tr><td>Replace secret</td><td>Drops every device on the token</td><td><strong>Exits.</strong> It needs the new secret and a restart</td><td>Not possible. Replace again</td></tr>
+<tr><td>Revoke</td><td>Removes the token and drops its devices</td><td><strong>Exits</strong></td><td>Add a new token</td></tr>
+</tbody></table></div>
+<ul>
+<li><strong>Block is by name.</strong> Someone who has the token can rename the device and connect again. To lock a
+device out for good, revoke or replace its token.</li>
+<li>An agent that PM2 or systemd restarts after it exits keeps trying and being refused. Stop it there.</li>
+<li>The UI can't start an agent that isn't running, and can't show or change <code>require_header</code> and
+<code>require_cookie</code>. Those exist only on the device.</li>
+</ul>
+
+<h3 id="ui-tokens">Tokens</h3>
+<p><code>tokens.json</code> is the only place tokens are kept. The UI edits that same file, so there is no second
+copy to get out of step. Comments (<code>_comment</code>) and fields the server doesn't know are kept.</p>
+<p><strong>Add a token.</strong> Press <strong>Add token</strong>, name it, and optionally limit its subdomains, ports and number of
+tunnels. The secret is shown <strong>once</strong>, with an example <code>up.yaml</code> to paste on the device.</p>
+<p><strong>Edit the file by hand.</strong> The UI notices, lists what changed, and waits. Nothing happens until you
+press <strong>Review and load</strong>. Until then you can't change tokens in the UI, so your edit can't be
+overwritten. If the file has a mistake, the UI shows it and the old tokens stay in force.</p>
+<img src="images/ui-tokens.jpg" alt="A hand edit waiting to be loaded" loading="lazy">
+<ul>
+<li>On a headless server, a restart loads the file, as before. So does <code>curl</code>; see the reference below.</li>
+<li>Renaming a token in the file counts as new devices: their history starts again, and blocks on the
+old name no longer apply.</li>
+<li>Tokens from <code>AUTH_TOKENS</code> are shown but can't be edited. Set <code>TOKENS_FILE</code> to manage tokens here.</li>
+<li>The last token can't be revoked, because that would lock out every device.</li>
+</ul>
+
+<h3 id="ui-alerts">Alerts</h3>
+<p>Under <strong>Settings</strong>, turn on <strong>Send alerts</strong> to get one message when a device has been away too long and
+one when it returns.</p>
+<div class="tw"><table>
+<thead><tr><th>Setting</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td>Alert after</td><td>Minutes offline before the message. Starts at 5</td></tr>
+<tr><td>Request method</td><td><code>POST</code>, <code>PUT</code>, <code>PATCH</code> or <code>GET</code>. <code>GET</code> sends no body</td></tr>
+<tr><td>Webhook address</td><td>Any <code>http://</code> or <code>https://</code> address. Placeholders work here too</td></tr>
+<tr><td>Headers</td><td>For example <code>Authorization</code>. Values are hidden once saved</td></tr>
+<tr><td>Message body</td><td>JSON unless you set another <code>Content-Type</code> header</td></tr>
+</tbody></table></div>
+<div class="tw"><table>
+<thead><tr><th>Placeholder</th><th>Example</th></tr></thead>
+<tbody>
+<tr><td><code>{{event}}</code></td><td><code>offline</code> or <code>online</code> (<code>test</code> for a test message)</td></tr>
+<tr><td><code>{{device}}</code></td><td><code>pi-garage</code></td></tr>
+<tr><td><code>{{token}}</code></td><td><code>raspberry-pi</code></td></tr>
+<tr><td><code>{{lastSeen}}</code></td><td><code>2026-01-01T12:00:00.000Z</code></td></tr>
+<tr><td><code>{{offlineFor}}</code></td><td><code>6 minutes</code></td></tr>
+<tr><td><code>{{reason}}</code></td><td><code>connection lost</code>, <code>heartbeat lost</code>, <code>agent stopped</code></td></tr>
+</tbody></table></div>
+<p>Press <strong>Send test</strong> first. It uses what is on the page, before you save.</p>
+<p><strong>Slack.</strong> Create an incoming webhook and use its address:</p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">message body</span><button class="copy">Copy</button></div>
+<pre><code>{ "text": "{{device}} is {{event}}. {{reason}}. Offline for {{offlineFor}}." }</code></pre>
+</div>
+<p><strong>Discord.</strong> Use the webhook address from the channel's settings:</p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">message body</span><button class="copy">Copy</button></div>
+<pre><code>{ "content": "**{{device}}** is {{event}}. {{reason}}. Offline for {{offlineFor}}." }</code></pre>
+</div>
+<p><strong>ntfy.</strong> The address is <code>https://ntfy.sh/</code>:</p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">message body</span><button class="copy">Copy</button></div>
+<pre><code>{ "topic": "your-secret-topic", "title": "{{device}} is {{event}}", "message": "{{reason}}, offline for {{offlineFor}}" }</code></pre>
+</div>
+<p><strong>n8n or your own service.</strong> Keep the <strong>General</strong> body and read the fields:</p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">message body</span><button class="copy">Copy</button></div>
+<pre><code>{ "event": "{{event}}", "device": "{{device}}", "token": "{{token}}", "lastSeen": "{{lastSeen}}" }</code></pre>
+</div>
+<ul>
+<li>A failed delivery is retried three times, after 5 seconds, 30 seconds and 2 minutes. The result is
+listed under <strong>Activity</strong>.</li>
+<li>After a server restart, devices get the full delay again before an alert.</li>
+<li>Blocked devices, revoked tokens, and devices that were already away when you turned alerts on don't
+alert. A device you stop yourself does.</li>
+<li>If the whole server goes down, it can't tell you. Use an outside uptime check on
+<code>https://tunnel.example.com/healthz</code> for that.</li>
+</ul>
+
+<h3 id="ui-your-data">Your data</h3>
+<p>Everything is stored as JSON files in <code>STATE_DIR</code> (default <code>server/state/</code>).</p>
+<div class="tw"><table>
+<thead><tr><th>Files</th><th>Contents</th><th>Kept</th></tr></thead>
+<tbody>
+<tr><td><code>visitors-*.json</code></td><td>IP, method, path, browser, times, sizes</td><td>Newest, up to two thirds of the space</td></tr>
+<tr><td><code>traffic-*.json</code></td><td>Bytes and connections per device and tunnel</td><td>24 hours in 5-minute steps, 30 days by the hour, up to a quarter</td></tr>
+<tr><td><code>devices.json</code>, <code>uptime.json</code></td><td>Devices, past sessions, latest 1,000 events</td><td>Up to a twelfth</td></tr>
+<tr><td><code>policy.json</code>, <code>settings.json</code></td><td>Blocks, pauses, alert settings</td><td>Always</td></tr>
+</tbody></table></div>
+<ul>
+<li><strong>Size.</strong> <code>STATE_MAX_MB</code> (default 12) caps the total, and the oldest records go first. At 12 MB,
+that's roughly 30,000 visitor entries. One page view is often dozens of requests, so a busy site
+fills it quickly.</li>
+<li><strong>Saving.</strong> Blocks, pauses, tokens and settings are saved at once. History is saved every 30 seconds
+and on a normal stop, so a crash can lose the last half minute.</li>
+<li><strong>Not included in the limit:</strong> <code>health.log</code>, which has its own, and PM2's logs, which grow without one.
+Cap those with <code>pm2 install pm2-logrotate</code>.</li>
+<li><strong>Backup.</strong> Copy the <code>state</code> folder and <code>tokens.json</code>. Both are private: keep copies out of git.</li>
+<li><strong>Start again.</strong> Stop the server, delete the <code>state</code> folder, start it. Devices reappear as they
+connect. This also removes blocks, pauses and alert settings.</li>
+</ul>
+
+<h4 id="ui-visitor-privacy">Visitor privacy</h4>
+<p>The visitor log holds personal data: IP addresses and browsers. The part of an address after <code>?</code> is
+never stored, because it often contains secrets. Turn the log off or clear it at any time. Depending
+on where you and your visitors are, you may have to mention it in your privacy notice.</p>
+<p>Git ignores the <code>state</code> folder, <code>tokens.json</code> and its temporary copies, and every <code>.env</code>. When the
+server creates <code>STATE_DIR</code> somewhere else, it puts a <code>.gitignore</code> inside so that folder is ignored too.
+None of this stops <code>git add -f</code>.</p>
+
+<h3 id="ui-reference">Reference</h3>
+
+
+<h4 id="ui-ui-settings-in-uienv">UI settings, in <code>ui/.env</code></h4>
+<div class="tw"><table>
+<thead><tr><th>Variable</th><th>Default</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>UI_PASSWORD</code></td><td>required</td><td>Login password, at least 12 characters</td></tr>
+<tr><td><code>ADMIN_TOKEN</code></td><td>required</td><td>The same value as in <code>server/.env</code></td></tr>
+<tr><td><code>UI_ORIGIN</code></td><td><code>http://localhost:8083</code></td><td>Every address the UI is opened at, separated by commas</td></tr>
+<tr><td><code>UI_HOST</code></td><td><code>127.0.0.1</code></td><td>Address to listen on</td></tr>
+<tr><td><code>UI_PORT</code></td><td><code>8083</code></td><td>Port to listen on</td></tr>
+<tr><td><code>ADMIN_URL</code></td><td><code>http://127.0.0.1:8082</code></td><td>The server's admin API</td></tr>
+</tbody></table></div>
+
+<h4 id="ui-server-settings-in-serverenv">Server settings, in <code>server/.env</code></h4>
+<div class="tw"><table>
+<thead><tr><th>Variable</th><th>Default</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>ADMIN_TOKEN</code></td><td>empty</td><td>Needed for the UI and every control</td></tr>
+<tr><td><code>STATE_DIR</code></td><td><code>state</code></td><td>Folder for the data above</td></tr>
+<tr><td><code>STATE_MAX_MB</code></td><td><code>12</code></td><td>Largest size of that folder, at least 3</td></tr>
+<tr><td><code>RESERVED_SUBDOMAINS</code></td><td>empty</td><td>More names no device may claim, separated by commas</td></tr>
+</tbody></table></div>
+
+<h4 id="ui-admin-api-for-headless-servers">Admin API, for headless servers</h4>
+<p>Everything the UI does is available with <code>curl</code>. All of these need the token; reads are <code>GET</code>, and
+actions are <code>POST</code> with a JSON body.</p>
+<div class="cmd" data-where="server">
+<div class="cmd-head"><span class="loc">on the server</span><button class="copy">Copy</button></div>
+<pre><code>api() { curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "localhost:8082$1" "${@:2}"; }
+
+api /overview
+api /devices/block   -d '{"token":"raspberry-pi","name":"pi-garage"}'
+api /devices/unblock -d '{"token":"raspberry-pi","name":"pi-garage"}'
+api /tokens/reload   -d '{}'</code></pre>
+</div>
+<div class="tw"><table>
+<thead><tr><th>Read</th><th>Returns</th></tr></thead>
+<tbody>
+<tr><td><code>/overview</code></td><td>Devices, tunnels, totals and machine load</td></tr>
+<tr><td><code>/history?range=24h</code></td><td>Traffic. <code>range</code> is <code>24h</code> or <code>30d</code>; add <code>key</code> for one device or tunnel</td></tr>
+<tr><td><code>/device?key=…</code></td><td>One device's sessions. <code>key</code> comes from <code>/overview</code></td></tr>
+<tr><td><code>/events?limit=200</code></td><td>Activity, newest first. Add <code>device</code> for one device's <code>key</code></td></tr>
+<tr><td><code>/visitors?limit=100</code></td><td>Visitors. Add <code>tunnel</code>, <code>text</code>, or <code>before</code> for the next page</td></tr>
+<tr><td><code>/tokens</code>, <code>/settings</code></td><td>Tokens without secrets; settings with header values hidden</td></tr>
+</tbody></table></div>
+<div class="tw"><table>
+<thead><tr><th>Action</th><th>Body</th></tr></thead>
+<tbody>
+<tr><td><code>/devices/reconnect</code>, <code>/devices/block</code>, <code>/devices/unblock</code></td><td><code>{"token":"…","name":"…"}</code></td></tr>
+<tr><td><code>/tunnels/pause</code>, <code>/tunnels/resume</code></td><td><code>{"key":"…"}</code> from <code>/overview</code></td></tr>
+<tr><td><code>/tokens/add</code>, <code>/tokens/limits</code></td><td><code>{"name":"…","subdomains":["pi"],"ports":[20020,20039],"maxTunnels":4}</code></td></tr>
+<tr><td><code>/tokens/replace</code>, <code>/tokens/revoke</code></td><td><code>{"name":"…"}</code></td></tr>
+<tr><td><code>/tokens/reload</code>, <code>/visitors/clear</code></td><td><code>{}</code></td></tr>
+<tr><td><code>/settings/save</code>, <code>/settings/test</code></td><td><code>{"visitorLog":true,"alerts":{…}}</code>, as <code>/settings</code> returns it</td></tr>
+</tbody></table></div>
+<p><code>/tokens/limits</code> replaces all three limits; leave one out to remove it. A reply with <code>"saved": false</code>
+means the change is in force but couldn't be written to disk. <code>/status</code> and <code>/healthz</code> work as before.</p>
+
+<h3 id="ui-how-it-works-and-why">How it works, and why</h3>
+<ul>
+<li><strong>History lives in the server, not the UI,</strong> so there are no gaps while the UI is off.</li>
+<li><strong>A device is its token name plus its device name.</strong> Rename it and it counts as a new device.</li>
+<li><strong>A reconnect</strong> is any connect from a device seen before. Reconnects caused by a server restart are
+counted separately, so an update doesn't make a device look unreliable.</li>
+<li><strong>Availability</strong> is the share of time a device was online while the server was running.</li>
+<li><strong>Pausing keeps the tunnel registered</strong> and refuses visitors at the server. Refusing the tunnel itself
+would make the agent report errors and retry.</li>
+<li><strong>Blocking uses its own code</strong> (<code>blocked</code>, 4003). The code for a wrong token makes agents exit, so an
+unblocked device would never return.</li>
+<li><strong>If <code>policy.json</code> is damaged, the server won't start.</strong> Starting without it would silently unblock
+everything. Damaged history files are only set aside as <code>*.damaged</code>.</li>
+<li><strong>If the folder can't be written,</strong> the server still runs and the UI shows a warning. Traffic matters
+more than history.</li>
+</ul>
+<p><strong>Security.</strong> The UI can cut off every device you have, so treat its password that way.</p>
+<ul>
+<li>The admin token stays on the server and is never sent to the browser.</li>
+<li>After five wrong passwords, a visitor has to wait: 5 seconds, then double each time, up to
+15 minutes. Other visitors aren't affected.</li>
+<li>A login lasts 12 hours. Restarting the UI logs everyone out.</li>
+<li>Websites on your tunnels may share a parent domain with the UI, and browsers trust such neighbours
+more than strangers. That is why every action also checks the exact address it came from.</li>
+<li>For more protection, allow only your own IP in <code>uptunnel-ui.conf</code>, or skip the public address and use
+SSH.</li>
+</ul>
+<p><strong>Known limits.</strong></p>
+<ul>
+<li>One password for everyone. The activity log shows what was done, not who did it.</li>
+<li>A connection appears under <strong>Visitors</strong> when it ends, so a long SSH session shows up late.</li>
+<li>Visitor entries don't include the response status, such as 404.</li>
+<li>Machine network speed is shown on Linux only. On macOS, memory in use includes cached files.</li>
+<li>The <code>systemd</code> unit makes <code>tokens.json</code> read-only, so token changes from the UI fail there. Use PM2,
+or add the server folder to <code>ReadWritePaths</code>.</li>
+</ul>
     </section>
 
     <section id="ops">
@@ -2016,11 +2598,18 @@ sudo journalctl -u uptunnel --since '1 hour ago' | grep -i error
 curl -s localhost:8082/status | jq '.tunnels[] | {public, target, openConns}'</code></pre>
       </div>
 
-      <p>The admin API binds <code>127.0.0.1</code> with no auth. Reach it over your own SSH
-      session, or set <code>ADMIN_TOKEN</code> and send
-      <code>Authorization: Bearer &lt;token&gt;</code> if you must expose it.</p>
+      <p>With PM2, use <code>pm2 restart uptunnel</code> and <code>pm2 logs uptunnel</code>
+      instead.</p>
+      <p>The admin API binds <code>127.0.0.1</code>. Without <code>ADMIN_TOKEN</code>,
+      <code>/status</code> and <code>/healthz</code> answer anyone on the machine and nothing else
+      works. With it, everything except <code>/healthz</code> needs
+      <code>Authorization: Bearer &lt;token&gt;</code>.
+      <a href="#ui-admin-api-for-headless-servers">All endpoints are listed here</a>. For history,
+      visitors, alerts and controls in a browser, see the <a href="#ui">web UI</a>.</p>
 
       <h3>Upgrading</h3>
+      <p>With PM2: <code>git pull</code>, then <code>npm run start:prod</code> (or
+      <code>start:prod:ui</code>) in <code>server/</code>. With systemd:</p>
       <div class="cmd" data-where="server">
         <div class="cmd-head"><span class="loc">on the server</span><button class="copy">Copy</button></div>
 <pre><code>cd ~/up-tunnel &amp;&amp; git pull
@@ -2048,6 +2637,12 @@ sudo systemctl restart uptunnel</code></pre>
       near 2.5 MB/s. Doubling the window doubles that ceiling, at the cost of memory per stalled
       stream. Agents pick up the new value when they reconnect.</p>
 
+      <h3>The state folder</h3>
+      <p><code>STATE_DIR</code> (default <code>server/state/</code>, or
+      <code>/var/lib/uptunnel</code> with the systemd unit) holds devices, traffic, visitors, blocks
+      and alert settings as JSON. <code>STATE_MAX_MB</code> (default 12) caps its size. It contains
+      visitor IPs, so git ignores it. See <a href="#ui-your-data">Your data</a>.</p>
+
       <h3>Why memory stays flat</h3>
       <p>Every stream is flow-controlled with a credit window in both directions: the sender
       stops when its credit runs out, and credit only comes back once the receiver's socket has
@@ -2063,13 +2658,27 @@ sudo systemctl restart uptunnel</code></pre>
 
       <details>
         <summary>authentication failed — token not recognised</summary>
-        <p>The token isn't in <code>tokens.json</code>, or the file was edited without a
-        restart. Tokens are read once at startup.</p>
+        <p>The token isn't in <code>tokens.json</code>, it was revoked or replaced, or the file was
+        edited by hand and not loaded yet. Restart the server to load it, or press <strong>Review
+        and load</strong> under <strong>Tokens</strong> in the <a href="#ui">web UI</a>, which
+        doesn't disturb other devices.</p>
         <div class="cmd" data-where="server">
           <div class="cmd-head"><span class="loc">on the server</span><button class="copy">Copy</button></div>
-<pre><code>sudo systemctl restart uptunnel
+<pre><code>sudo systemctl restart uptunnel     <span class="c"># or: pm2 restart uptunnel</span>
 sudo journalctl -u uptunnel | grep "rejected unknown token"</code></pre>
         </div>
+      </details>
+
+      <details>
+        <summary>handshake failed: blocked this device is blocked on the server</summary>
+        <p>Someone blocked this device in the web UI. Unblock it under <strong>Devices</strong>, or
+        on the server:</p>
+        <div class="cmd" data-where="server">
+          <div class="cmd-head"><span class="loc">on the server</span><button class="copy">Copy</button></div>
+<pre><code>curl -s -H "Authorization: Bearer $ADMIN_TOKEN" localhost:8082/devices/unblock \
+  -d '{"token":"raspberry-pi","name":"pi-garage"}'</code></pre>
+        </div>
+        <p>The agent returns by itself, about a minute later at most.</p>
       </details>
 
       <details>
@@ -2107,6 +2716,13 @@ nc -zv tunnel.example.com 443</code></pre>
         <p>If the agent <em>is</em> connected, it can't reach your local service. Confirm the
         target is up on the machine running the agent with
         <code>curl -v http://127.0.0.1:3000/</code>.</p>
+      </details>
+
+      <details>
+        <summary>503 — this address is paused right now</summary>
+        <p>The tunnel was paused in the web UI. Press <strong>Resume</strong> under
+        <strong>Tunnels</strong>. A paused TCP tunnel shows no message; it just closes the
+        connection.</p>
       </details>
 
       <details>
@@ -2178,12 +2794,70 @@ nc -zv tunnel.example.com 20022   <span class="c"># from outside</span></code></
         is genuinely saturated.</p>
       </details>
 
+<!-- ui-problems -->
+<h3>Web UI problems</h3>
+<details>
+<summary>The UI doesn't start</summary>
+<p><code>pm2 logs uptunnel-ui</code> names the setting. <code>UI_PASSWORD</code> needs at least 12 characters, and
+<code>ADMIN_TOKEN</code> can't be empty.</p>
+</details>
+<details>
+<summary>The password is right, but logging in is refused</summary>
+<p>The address in your browser isn't in <code>UI_ORIGIN</code>. It must match exactly, including <code>https://</code> and any
+port. The message shows the address to add. Put it in <code>ui/.env</code>, then run <code>pm2 restart uptunnel-ui</code>.</p>
+<p>After several wrong passwords you have to wait, up to 15 minutes. Restarting the UI clears the wait.</p>
+</details>
+<details>
+<summary>"Server unreachable"</summary>
+<p>The UI is running but can't talk to the tunnel server. Check that the server is up, that <code>ADMIN_URL</code>
+matches its <code>ADMIN_PORT</code>, and that <code>ADMIN_TOKEN</code> is the same in both <code>.env</code> files:</p>
+<div class="cmd" data-where="server">
+<div class="cmd-head"><span class="loc">on the server</span><button class="copy">Copy</button></div>
+<pre><code>curl -s localhost:8082/healthz                                                # -&gt; ok
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $ADMIN_TOKEN" localhost:8082/overview</code></pre>
+</div>
+<p>The second should print 200. 401 means the token is wrong, and 403 means the server has none.</p>
+</details>
+<details>
+<summary>The UI's address shows "No device is serving …" or a 404</summary>
+<p>nginx sent the request to the tunnels instead of the UI. Check that <code>uptunnel-ui</code> is linked in
+<code>/etc/nginx/sites-enabled/</code>, that its <code>server_name</code> is right, and that nginx was reloaded.</p>
+</details>
+<details>
+<summary>An alert wasn't sent</summary>
+<p>Look under <strong>Activity</strong> for the reason, and use <strong>Send test</strong> in <strong>Settings</strong>. No alert is sent for a
+device that is blocked, that was already offline when you turned alerts on, or that came back in time.
+After a server restart the delay starts again.</p>
+</details>
+<details>
+<summary>An agent stopped after I changed its token</summary>
+<p>That is intended. A replaced or revoked secret makes the agent exit. Put the new secret in its config
+and start it again.</p>
+</details>
+<details>
+<summary><code>policy.json</code> is damaged and the server won't start</summary>
+<p>That file holds your blocks and pauses. The server won't guess, because guessing would let blocked
+devices back in. Restore it from a backup, or delete it and set the blocks again.</p>
+</details>
+<details>
+<summary>Changing a token fails with a file error</summary>
+<p>The server can't write <code>tokens.json</code>. Under systemd, add its folder to <code>ReadWritePaths</code> as shown in the
+unit file. If the server was ever run with <code>sudo</code>, some files may belong to root:</p>
+<div class="cmd" data-where="server">
+<div class="cmd-head"><span class="loc">on the server</span><button class="copy">Copy</button></div>
+<pre><code>find ~/up-tunnel -not -user "$USER"             # should print nothing
+sudo chown -R "$USER" ~/up-tunnel               # only if it did</code></pre>
+</div>
+</details>
+<!-- /ui-problems -->
+
       <h3>Every error code</h3>
       <div class="tw">
         <table>
           <thead><tr><th>Code</th><th>Meaning</th></tr></thead>
           <tbody>
-            <tr><td><code>unauthorized</code></td><td>Token not in <code>tokens.json</code>. Restart after editing.</td></tr>
+            <tr><td><code>unauthorized</code></td><td>Token not in <code>tokens.json</code>, revoked or replaced. Load the file after editing.</td></tr>
+            <tr><td><code>blocked</code></td><td>This device is blocked in the web UI. The agent keeps retrying.</td></tr>
             <tr><td><code>bad_version</code></td><td>Client and server protocol versions differ. Update both.</td></tr>
             <tr><td><code>bad_request</code></td><td>Malformed frame or a missing field.</td></tr>
             <tr><td><code>subdomain_taken</code></td><td>Another live tunnel has it. Only TCP tunnels can share one, and only within the same token.</td></tr>
@@ -2197,7 +2871,8 @@ nc -zv tunnel.example.com 20022   <span class="c"># from outside</span></code></
         </table>
       </div>
       <p>Reserved subdomains: <code>www</code>, <code>api</code>, <code>admin</code>,
-      <code>tunnel</code>, <code>control</code>, <code>status</code>.</p>
+      <code>tunnel</code>, <code>control</code>, <code>status</code>, <code>tunnel-ui</code>,
+      and any in <code>RESERVED_SUBDOMAINS</code>.</p>
 
       <h3>Testing without DNS or TLS in the way</h3>
       <p>To decide whether a problem is in nginx or in the tunnel server, skip both by faking
@@ -2221,16 +2896,22 @@ nc -zv tunnel.example.com 20022   <span class="c"># from outside</span></code></
         Put real auth on the service, or keep it behind key-based SSH.</li>
         <li><code>subdomains</code> and <code>ports</code> grants limit what a compromised
         device can claim.</li>
-        <li>The systemd unit runs as a dedicated non-login user with
+        <li>The systemd unit runs as an unprivileged user with
         <code>ProtectSystem=strict</code> and no privileged ports.</li>
+        <li>Without <code>ADMIN_TOKEN</code> the admin API only answers <code>/status</code> and
+        <code>/healthz</code>; every control needs the token.</li>
+        <li>The web UI can cut off every device, so give it a long password. See
+        <a href="#ui-how-it-works-and-why">How it works</a>.</li>
+        <li>The server stores visitor IPs and browsers in <code>server/state/</code>, which git
+        ignores. Turn the visitor log off in the UI if you don't want that.</li>
       </ul>
 
       <h3>Known limits</h3>
       <ul>
         <li><strong>No rate limiting or bandwidth caps.</strong> A busy tunnel can saturate the
         box.</li>
-        <li><strong>Tokens are read once at startup.</strong> Adding a device needs a
-        restart.</li>
+        <li><strong>Hand edits to <code>tokens.json</code> need a restart</strong>, or <strong>Review
+        and load</strong> in the web UI. Tokens added in the UI work at once.</li>
         <li><strong>One <code>Host</code> per upstream connection</strong> is assumed — true for
         the shipped nginx config, but it breaks if you enable upstream keepalive.</li>
         <li><strong>In-flight connections don't survive a reconnect.</strong> No session
@@ -2242,7 +2923,7 @@ nc -zv tunnel.example.com 20022   <span class="c"># from outside</span></code></
         which is why the protocol is small and binary.
         <code>client/uptunnel/protocol.py</code> is already written in MicroPython-compatible
         style and lifts across as-is; the rest does not.</li>
-        <li><strong>No web dashboard.</strong> <code>/status</code> returns JSON.</li>
+        <li><strong>The web UI has one password</strong> and no separate user accounts.</li>
       </ul>
 
       <h3>What's been verified</h3>
@@ -2267,7 +2948,9 @@ nc -zv tunnel.example.com 20022   <span class="c"># from outside</span></code></
       loudly instead of silently corrupting a tunnel.</p>
       <div class="cmd" data-where="device">
         <div class="cmd-head"><span class="loc">on your laptop</span><button class="copy">Copy</button></div>
-<pre><code>cd client-node &amp;&amp; npm test        <span class="c"># 7 tests</span>
+<pre><code>cd server &amp;&amp; npm test
+cd ui &amp;&amp; npm test
+cd client-node &amp;&amp; npm test        <span class="c"># 7 tests</span>
 cd client      &amp;&amp; pipenv run test  <span class="c"># 8 tests</span></code></pre>
       </div>
 
@@ -2277,6 +2960,7 @@ cd client      &amp;&amp; pipenv run test  <span class="c"># 8 tests</span></cod
           <span>docs/SERVER-SETUP.md — the full server install</span>
           <span>docs/CLIENT-SETUP.md — both agents, per platform, connection lifetime</span>
           <span>docs/USAGE.md — recipes and monitoring</span>
+          <span>docs/UI.md — the optional web UI</span>
           <span>docs/TROUBLESHOOTING.md — every failure mode</span>
           <span>docs/PROTOCOL.md — the wire protocol, for writing your own agent</span>
           <span>tests/protocol-vectors.json — golden byte vectors both clients assert</span>

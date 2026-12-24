@@ -29,7 +29,8 @@ uptunnel tcp 22 --remote-port 20022 --subdomain mac   # -> ssh -p 20022 you@mac.
 | **[SERVER-SETUP.md](docs/SERVER-SETUP.md)** | Full remote install: DNS, security group, Node, systemd, nginx, wildcard TLS |
 | **[CLIENT-SETUP.md](docs/CLIENT-SETUP.md)** | Both agents, per-platform, config file, connection lifetime, run-as-a-service |
 | **[USAGE.md](docs/USAGE.md)** | Recipes: web apps, webhooks, SSH, MQTT, LAN access, monitoring |
-| **[EXAMPLES.md](docs/EXAMPLES.md)** | 17 worked scenarios: what to type, what you'll see, how it works, what failure looks like |
+| **[EXAMPLES.md](docs/EXAMPLES.md)** | 24 worked scenarios: what to type, what you'll see, how it works, what failure looks like |
+| **[UI.md](docs/UI.md)** | The optional web UI: devices, traffic, visitors, controls, tokens and alerts |
 | **[TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)** | Every error code and what to do about it |
 | **[PROTOCOL.md](docs/PROTOCOL.md)** | The wire protocol, for writing an agent in another language |
 
@@ -39,15 +40,29 @@ There's also a single-page HTML version of the setup guide at `docs/index.html` 
 
 | Path | What it is | Runtime |
 |------|-----------|---------|
-| `server/` | The tunnel server. Runs on your EC2 instance behind nginx. | Node 20+, one dependency (`ws`) |
+| `server/` | The tunnel server. Runs on your EC2 instance behind nginx. | Node 20+, two dependencies (`ws`, `lowdb`) |
+| `ui/` | Optional web UI, a separate program. The server runs fine without it. | Node 20.11+, no dependencies |
 | `client/` | **Python** agent. | Python 3.9+, one dependency (`websockets`) |
 | `client-node/` | **Node** agent. Same protocol and flags; also usable as a library. | Node 20+, one dependency (`ws`) |
-| `deploy/` | nginx site config and a hardened systemd unit. | |
+| `deploy/` | nginx site configs and a hardened systemd unit. | |
 | `tests/` | Shared protocol byte vectors, asserted by both clients. | |
 
 **The two clients are interchangeable** — same wire protocol, same CLI flags, same config
 file. Install whichever suits the machine. Node versions are pinned in `.nvmrc`; the Python
 client ships a `Pipfile` and a committed `Pipfile.lock`.
+
+## Web UI (optional)
+
+![The web UI's overview page](docs/images/ui-overview.jpg)
+
+See every device and tunnel, traffic, uptime and visitors. Reconnect or block devices, pause tunnels,
+manage tokens and get offline alerts. Fill in `ui/.env`, then run this from `server/`:
+
+```bash
+npm run start:prod:ui     # server and UI; `npm run start:prod` stays headless
+```
+
+Setup and details: **[UI.md](docs/UI.md)**.
 
 ## How it works
 
@@ -101,6 +116,8 @@ clients assert against, so the three independent implementations of the wire for
 drift silently.
 
 ```bash
+cd server && npm test
+cd ui && npm test
 cd client-node && npm test                       # 7 tests
 cd client && pipenv run test                     # 8 tests
 ```
@@ -145,13 +162,18 @@ curl -H "Host: demo.tun.localhost" http://127.0.0.1:8080/
 - A tunnel is a hole through your NAT. Anyone who guesses the subdomain reaches the service,
   so don't tunnel an unauthenticated admin panel and treat the URL as a secret.
 - `subdomains` and `ports` grants in `tokens.json` limit what a compromised device can claim.
-- The admin API binds `127.0.0.1` with no auth by default. Set `ADMIN_TOKEN` before exposing
-  it.
+- The admin API binds `127.0.0.1`. Without `ADMIN_TOKEN` it only answers `/status` and
+  `/healthz`; every control needs the token.
+- The web UI can cut off every device, so give it a long password. See
+  [UI.md](docs/UI.md#how-it-works-and-why).
+- The server stores visitor IPs and browsers in `server/state/`, which git ignores. Turn the visitor
+  log off in the UI if you don't want that.
 
 ## Known limits
 
 - **No rate limiting or bandwidth caps.** A busy tunnel can saturate the box.
-- **Tokens are read once at startup**; adding a device needs a restart.
+- **Hand edits to `tokens.json` need a restart**, or **Review and load** in the web UI. Tokens added in
+  the UI work at once.
 - **In-flight connections don't survive a reconnect.** There's no session resumption, so a
   download or SSH session in progress dies when the control connection drops. New connections
   work again 1–2 seconds later.
@@ -162,4 +184,4 @@ curl -H "Host: demo.tun.localhost" http://127.0.0.1:8080/
   [PROTOCOL.md](docs/PROTOCOL.md). The protocol was kept small and binary for exactly that,
   and `tests/protocol-vectors.json` gives a new implementation something to check itself
   against.
-- **No web dashboard** — `/status` returns JSON.
+- **The web UI has one password** and no separate user accounts.

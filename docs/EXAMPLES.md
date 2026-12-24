@@ -9,7 +9,7 @@ The examples assume:
 - The agent is installed, and `UPTUNNEL_SERVER` and `UPTUNNEL_TOKEN` are set.
 - The device's token allows the subdomain and port used. If it doesn't, you'll see
   `subdomain_forbidden` or `port_forbidden`; change the grant in the server's `tokens.json` and
-  restart the server.
+  restart the server, or change it under **Tokens** in the [web UI](UI.md).
 
 Agent IDs, times and IP addresses will differ on your machine.
 
@@ -479,7 +479,8 @@ For example, port 20005 gives:
 **How it works.** The server checks each request against the token that made it. The agent doesn't
 retry this error, because asking again won't change the answer.
 
-**If it goes wrong.** Edits to `tokens.json` do nothing until you restart the server. If two tokens
+**If it goes wrong.** Edits to `tokens.json` do nothing until you restart the server, or press **Review and load**
+in the [web UI](UI.md). If two tokens
 are both allowed the same name, the first to connect gets it and the other sees:
 
 ```text
@@ -533,6 +534,9 @@ curl -s localhost:8082/status | jq '.tunnels[] | {public, target, agent, openCon
   "openConns": 1
 }
 ```
+
+If you have set `ADMIN_TOKEN`, add `-H "Authorization: Bearer $ADMIN_TOKEN"`. The
+[web UI](UI.md) shows the same, plus devices that are offline.
 
 **How it works.** The server lists only tunnels that are registered at this moment, and
 `openConns` counts the connections open through each one.
@@ -706,3 +710,199 @@ them:
 
 **Good to know.** Everyone shares one secret, so to remove one person you change it for all. Scripts on
 your own site can read the cookie. If you need real user accounts, put a login in the app itself.
+
+## 18. Find out why a device keeps dropping
+
+**Scenario.** `pi-garage` feels unreliable. You want to know whether the problem is its Wi-Fi, its
+power, or the server. You need the [web UI](UI.md) for this example and the next six.
+
+**In the web UI**
+
+1. Open **Devices** and look at the drops and availability of `pi-garage`.
+2. Click its name, and read the timeline and the list of sessions.
+
+**What to expect.** Each session shows when it started, how long it lasted and why it ended:
+
+| Reason | What it usually means |
+|---|---|
+| The connection was lost | The network or power went away suddenly |
+| It stopped answering | The device went silent, typically weak Wi-Fi or sleep mode |
+| The agent was stopped | Someone, or its service manager, stopped the agent |
+| The server restarted | Nothing wrong with the device |
+
+Many short sessions ending in "The connection was lost" at random times point at the network. The same time
+every day points at something scheduled, such as a router restart.
+
+**How it works.** The server notes every connect and disconnect, even while the UI is off. Reconnects
+after a server restart are counted separately, and time when the server was down doesn't lower
+availability.
+
+**If it goes wrong.** The history starts on the day you install this version, so a new installation
+has little to show. If the device was renamed, its earlier history is under the old name.
+
+## 19. Cut off a device, then let it back in
+
+**Scenario.** `pi-garage` is sending far too much traffic. You want it off now, and back once you've
+fixed it, without going to the garage.
+
+**In the web UI**
+
+1. Open **Devices** and press **Block** next to `pi-garage`.
+2. When it's fixed, press **Unblock**.
+
+**What to expect.** Its addresses stop working at once. The agent keeps running and says:
+
+```text
+10:31:46 WARN  disconnected: handshake failed: blocked this device is blocked on the server
+10:31:46 INFO  reconnecting in 1s
+```
+
+After you unblock it, it comes back by itself at its next try, about a minute later at most.
+
+**On a headless server**
+
+```bash
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" localhost:8082/devices/block \
+  -d '{"token":"raspberry-pi","name":"pi-garage"}'
+```
+
+**How it works.** The server refuses that token and device name together. The refusal has its own code,
+`blocked`, which agents treat as temporary. The block is saved, so a server restart doesn't lift it.
+
+**If it goes wrong.** If the device comes back under another name, someone changed its `--name`. A
+block only covers the name. Revoke the token instead.
+
+## 20. Take a site offline for a while
+
+**Scenario.** `https://shop.tun.example.com` needs an hour of maintenance. SSH through the same device
+must keep working.
+
+**In the web UI**
+
+1. Open **Tunnels** and press **Pause** next to `shop`.
+2. Press **Resume** when you're done.
+
+**What to expect.** Visitors get an error page with status 503:
+
+```text
+503 Service Unavailable
+shop.tun.example.com is paused right now. Try again later.
+```
+
+The device stays online and its other tunnels carry on. Resume works at once.
+
+**How it works.** The tunnel stays registered, so nobody else can take the name. The server cuts the
+connections that are open and turns away new ones itself, without telling the agent.
+
+**If it goes wrong.** A paused TCP tunnel can't show a message. Visitors only see the connection close.
+A pause also survives restarts, so if a tunnel is mysteriously closed, look for the **Paused** label.
+
+## 21. Add a new device
+
+**Scenario.** You bought another Raspberry Pi. It should only be able to use `attic` and ports 20040 to
+20049.
+
+**In the web UI**
+
+1. Open **Tokens** and press **Add token**.
+2. Name it `pi-attic`, and enter the subdomain `attic` and the ports 20040 to 20049.
+3. Copy the settings it shows. The secret is shown only this once.
+
+**On the new Pi · up.yaml**
+
+```yaml
+server: wss://tunnel.example.com/control
+token: THE_SECRET_YOU_COPIED
+name: pi-attic
+tunnels:
+  - name: web
+    kind: http
+    subdomain: attic
+    target: 8080
+```
+
+**On the new Pi**
+
+```bash
+uptunnel --config up.yaml
+```
+
+**What to expect.** The Pi appears under **Devices** within seconds. No server restart, and no other
+device is disturbed.
+
+**How it works.** The UI adds the token to `tokens.json` and the server uses it immediately.
+
+**If it goes wrong.** If **Add token** is unavailable, `tokens.json` was edited by hand and is waiting
+to be loaded. Press **Review and load** first. If you lost the secret, use **Replace secret**.
+
+## 22. A token leaked
+
+**Scenario.** You pushed `up.yaml` to a public repository. Anyone can now connect as your laptop.
+
+**In the web UI**
+
+1. Open **Tokens** and press **Replace secret** next to `laptop`.
+2. Copy the new secret, put it in `up.yaml` on the laptop, and start the agent again.
+
+**What to expect.** The old secret stops working at once, for you as well as for others. Every agent
+using it stops with:
+
+```text
+10:32:02 ERROR authentication failed — unauthorized: token not recognised
+```
+
+**How it works.** The name, limits and history stay, and only the secret changes. The server
+disconnects every device on that token. A wrong token can't fix itself, so agents exit instead of
+retrying.
+
+**If it goes wrong.** Every device sharing the token needs the new secret. Under PM2 or systemd an agent
+is started again with the old secret and refused over and over, until you update it. Afterwards, check
+**Activity** for refused tokens, and **Visitors** for anything you don't recognise.
+
+## 23. Get a message when a device goes offline
+
+**Scenario.** You want a Slack message when a device has been away for five minutes.
+
+**In the web UI**
+
+1. In Slack, create an incoming webhook and copy its address.
+2. Open **Settings**, turn on **Send alerts**, and paste the address.
+3. Replace the message body with the one below.
+4. Press **Send test**, then **Save alerts**.
+
+**Message body**
+
+```json
+{ "text": "{{device}} is {{event}}. {{reason}}. Offline for {{offlineFor}}." }
+```
+
+**What to expect.** The test arrives at once. After that you get one message when a device has been away
+for five minutes, and one when it returns. Shorter drops stay silent.
+
+**How it works.** The server fills in the placeholders and sends the request itself, so alerts also work
+while the UI is off. A failed delivery is tried three more times.
+
+**If it goes wrong.** **Send test** shows the status the other side returned, and later failures are
+listed under **Activity**. If the whole server is down it can't send anything, so watch
+`https://tunnel.example.com/healthz` from somewhere else too. Settings for Discord, ntfy and n8n are in
+[UI.md](UI.md).
+
+## 24. See who visited a tunnel
+
+**Scenario.** You sent `https://demo.tun.example.com` to a client and wonder whether they opened it.
+
+**In the web UI**
+
+1. Open **Visitors**.
+2. Choose the `demo` tunnel, or type part of an IP address, path or browser name.
+
+**What to expect.** One line per request, newest first, with the time, IP address, path, browser,
+duration and size. One page view is often dozens of lines, because every image and script is a request.
+
+**How it works.** The server reads the first line of each request on its way through. Anything after `?`
+in an address is left out, since it often contains secrets. The oldest entries are deleted when the log
+is full.
+
+**If it goes wrong.** If every visitor has the address `127.0.0.1`, nginx isn't passing on `X-Real-IP`;
+compare your configuration with `deploy/nginx/uptunnel.conf`. An SSH session or WebSocket appears only
+once it ends. If the list stays empty, check that the visitor log is on under **Settings**.
