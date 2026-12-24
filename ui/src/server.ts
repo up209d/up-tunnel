@@ -15,7 +15,7 @@ const READS = new Set(["overview", "history", "device", "events", "visitors", "t
 const ACTIONS = new Set([
   "devices/reconnect", "devices/block", "devices/unblock",
   "tunnels/pause", "tunnels/resume",
-  "ports/close", "ports/open",
+  "ports/save",
   "visitors/clear",
   "tokens/add", "tokens/limits", "tokens/replace", "tokens/revoke", "tokens/reload",
   "settings/save", "settings/test",

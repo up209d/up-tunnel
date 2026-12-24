@@ -915,7 +915,9 @@ it, but nobody on the internet should reach it. You don't want to touch the fire
 **In the web UI**
 
 1. Open **Tunnels** and find **Ports blocked from the internet**.
-2. Type `20005` and press **Block public access**.
+2. Type `20005` in the first row, add a note such as `database`, and press **Block**.
+
+To block more at once, type `20005, 20007, 20010-20019`.
 
 **What to expect.** The tunnel gets the label **Local only**. On the server the port still works.
 

@@ -290,7 +290,7 @@ test("a port blocked from the internet still answers this machine", { skip: !lan
     await a.open({ kind: "tcp", remotePort: 28731 });
     assert.match((await fromOutside(28730)).out, /200 OK/);
 
-    assert.equal((await s.api("/ports/close", { from: 28730 })).data.saved, true);
+    assert.equal((await s.api("/ports/save", { add: [{ from: 28730 }] })).data.saved, true);
     assert.deepEqual(await fromOutside(28730), { out: "", code: "ECONNRESET" });
     assert.match(await request(28730, "hello"), /200 OK/, "local programs still get through");
     assert.match((await fromOutside(28731)).out, /200 OK/, "other ports stay public");
@@ -299,7 +299,7 @@ test("a port blocked from the internet still answers this machine", { skip: !lan
     assert.deepEqual(data.tunnels.map((t: any) => [t.port, t.localOnly]), [[28730, true], [28731, false]]);
     assert.deepEqual(data.tcpPorts.localOnly.map((p: any) => [p.from, p.to]), [[28730, 28730]]);
 
-    await s.api("/ports/open", { from: 28730 });
+    await s.api("/ports/save", { remove: [{ from: 28730 }] });
     assert.match((await fromOutside(28730)).out, /200 OK/);
   }));
 
@@ -311,7 +311,7 @@ test("blocking a port cuts outside connections at once and leaves local ones", {
     let localDone = false;
     const local = request(28732, "hello").then(() => (localDone = true));
     await settle();
-    await s.api("/ports/close", { from: 28730, to: 28739 });
+    await s.api("/ports/save", { add: [{ from: 28730, to: 28739 }] });
     await outside;
     await settle();
     assert.equal(localDone, false);
@@ -324,7 +324,7 @@ test("blocked ports survive a restart, before any tunnel uses them", { skip: !la
   const tmp = tempDir();
   try {
     let s = await startServer(tmp);
-    await s.api("/ports/close", { from: 28740, to: 28745 });
+    await s.api("/ports/save", { add: [{ from: 28740, to: 28745 }] });
     await s.stop();
     s = await startServer(tmp);
     const a = await agent(s, "pi4");
@@ -344,7 +344,7 @@ test("a state file from before ports could be blocked still loads", async () => 
     writeFileSync(file, JSON.stringify({ blocked: [{ token: "pi", name: "old", at: 1 }], paused: [] }));
     const s = await startServer(tmp);
     assert.deepEqual((await s.api("/overview")).data.tcpPorts.localOnly, []);
-    await s.api("/ports/close", { from: 28701 });
+    await s.api("/ports/save", { add: [{ from: 28701 }] });
     assert.equal(JSON.parse(readFileSync(file, "utf8")).blocked.length, 1);
     await s.stop();
     writeFileSync(file, JSON.stringify({ blocked: [], paused: [], localPorts: "28701" }));
@@ -354,16 +354,32 @@ test("a state file from before ports could be blocked still loads", async () => 
   }
 });
 
-test("only sensible ports can be blocked", () =>
+test("ports are added, joined, edited and removed as a list, in one step", () =>
   withServer(async (s) => {
-    const close = async (body: unknown) => (await s.api("/ports/close", body)).status;
-    for (const bad of [{}, { from: "28701" }, { from: 28705, to: 28701 }, { from: 1.5 }, { from: 22 }, { from: 28790, to: 28800 }]) {
-      assert.equal(await close(bad), 400, JSON.stringify(bad));
+    const save = async (body: unknown) => (await s.api("/ports/save", body)).status;
+    const list = async () =>
+      (await s.api("/overview")).data.tcpPorts.localOnly.map((p: any) => [p.from, p.to, p.note]);
+
+    await save({ add: [{ from: 28720, to: 28725, note: " range\u0000 " }, { from: 28705 }, { from: 28701, note: "db" }] });
+    assert.deepEqual(await list(), [[28701, 28701, "db"], [28705, 28705, undefined], [28720, 28725, "range"]]);
+
+    await save({ add: [{ from: 28724, to: 28730 }, { from: 28701 }] });
+    assert.deepEqual(await list(), [[28701, 28701, "db"], [28705, 28705, undefined], [28720, 28730, "range"]], "overlaps join and keep the note");
+
+    const since = (await s.api("/overview")).data.tcpPorts.localOnly[2].at;
+    await save({ remove: [{ from: 28720, to: 28730 }], add: [{ from: 28720, to: 28722, note: "" }, { from: 28729 }] });
+    assert.deepEqual((await list()).slice(2), [[28720, 28722, undefined], [28729, 28729, undefined]], "an edit can split, and clear the note");
+    assert.equal((await s.api("/overview")).data.tcpPorts.localOnly[2].at, since);
+
+    const before = await list();
+    assert.equal(await save({ remove: [{ from: 28701 }, { from: 28702 }] }), 409);
+    for (const bad of [{}, { add: [] }, { add: "28701" }, { add: [null] }, { add: [{ from: "28701" }] }, { add: [{ from: 28705, to: 28701 }] },
+      { add: [{ from: 1.5 }] }, { add: [{ from: 28710 }, { from: 22 }] }, { add: [{ from: 28790, to: 28800 }] }]) {
+      assert.equal(await save(bad), 400, JSON.stringify(bad));
     }
-    assert.equal(await close({ from: 28710, to: 28719 }), 200);
-    assert.equal(await close({ from: 28719, to: 28725 }), 409);
-    assert.equal((await s.api("/ports/open", { from: 28710 })).status, 404);
-    assert.equal((await s.api("/ports/open", { from: 28710, to: 28719 })).status, 200);
+    assert.deepEqual(await list(), before, "a refused change changes nothing");
+    await save({ remove: before.map(([from, to]: number[]) => ({ from, to })) });
+    assert.deepEqual(await list(), []);
   }));
 
 test("tokens can be added, limited, replaced and revoked, keeping the rest of the file", () =>

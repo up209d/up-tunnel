@@ -2211,8 +2211,9 @@ it, but nobody on the internet should reach it. You don't want to touch the fire
 <p><strong>In the web UI</strong></p>
 <ol>
 <li>Open <strong>Tunnels</strong> and find <strong>Ports blocked from the internet</strong>.</li>
-<li>Type <code>20005</code> and press <strong>Block public access</strong>.</li>
+<li>Type <code>20005</code> in the first row, add a note such as <code>database</code>, and press <strong>Block</strong>.</li>
 </ol>
+<p>To block more at once, type <code>20005, 20007, 20010-20019</code>.</p>
 <p><strong>What to expect.</strong> The tunnel gets the label <strong>Local only</strong>. On the server the port still works.</p>
 <div class="cmd" data-where="server">
 <div class="cmd-head"><span class="loc">on the server</span><button class="copy">Copy</button></div>
@@ -2402,7 +2403,7 @@ list in <code>ui/public/theme.js</code>. White text sits on <code>--b1</code>, <
 <tr><td>Reconnect</td><td>Drops the session</td><td>Comes back by itself, usually within seconds</td><td>Not needed</td></tr>
 <tr><td>Block</td><td>Drops the device and refuses its token + name, even after a restart</td><td>Keeps running and retrying, at most about once a minute</td><td>Unblock. It returns at its next try</td></tr>
 <tr><td>Pause</td><td>Cuts live connections. Visitors get a 503 page, or a closed connection for TCP</td><td>Nothing. It doesn't know</td><td>Resume, effective at once</td></tr>
-<tr><td>Block public access</td><td>Refuses outside connections to a TCP port, and cuts the ones that are open</td><td>Nothing. It doesn't know</td><td>Remove it from the list, effective at once</td></tr>
+<tr><td>Block (a port)</td><td>Refuses outside connections to a TCP port, and cuts the ones that are open</td><td>Nothing. It doesn't know</td><td>Remove the port, effective at once</td></tr>
 <tr><td>Edit limits</td><td>Drops every device on the token once</td><td>Reconnects under the new limits</td><td>Edit again</td></tr>
 <tr><td>Replace secret</td><td>Drops every device on the token</td><td><strong>Exits.</strong> It needs the new secret and a restart</td><td>Not possible. Replace again</td></tr>
 <tr><td>Revoke</td><td>Removes the token and drops its devices</td><td><strong>Exits</strong></td><td>Add a new token</td></tr>
@@ -2416,9 +2417,20 @@ device out for good, revoke or replace its token.</li>
 </ul>
 
 <h4 id="ui-block-a-tcp-port-from-the-internet">Block a TCP port from the internet</h4>
-<p><strong>Tunnels</strong> has a list called <strong>Ports blocked from the internet</strong>. Type a port (<code>20005</code>) or a range
-(<code>20010-20019</code>) and press <strong>Block public access</strong>. Press <strong>Remove</strong> to make it public again. No restart
-and no firewall change is needed, and the list survives restarts.</p>
+<p><strong>Tunnels</strong> has a table called <strong>Ports blocked from the internet</strong>. No restart and no firewall change is
+needed, and the table survives restarts.</p>
+<div class="tw"><table>
+<thead><tr><th>To</th><th>Do this</th></tr></thead>
+<tbody>
+<tr><td>Block one port</td><td>Type <code>20005</code> in the first row and press <strong>Block</strong> or Enter</td></tr>
+<tr><td>Block several</td><td>Separate them with commas: <code>20005, 20007, 20010-20019</code>. Each becomes its own row</td></tr>
+<tr><td>Block a range</td><td><code>20010-20019</code></td></tr>
+<tr><td>Block a tunnel that is open now</td><td>Press its port next to <strong>Public now</strong>, then <strong>Block</strong></td></tr>
+<tr><td>Change a row</td><td>Press <strong>Edit</strong>, change the ports or the note, then <strong>Save</strong> or Enter. Escape cancels</td></tr>
+<tr><td>Make ports public again</td><td><strong>Remove</strong> on a row, or tick several and press <strong>Remove selected</strong></td></tr>
+</tbody></table></div>
+<p>While you type, the row says what will happen, for example which tunnels lose outside access or which
+ports become public again. Entries that overlap are joined into one.</p>
 <img src="images/ui-ports.jpg" alt="The list of ports blocked from the internet" loading="lazy">
 <div class="tw"><table>
 <thead><tr><th>Connection to a blocked port</th><th>Result</th></tr></thead>
@@ -2593,7 +2605,7 @@ api /tokens/reload   -d '{}'</code></pre>
 <tbody>
 <tr><td><code>/devices/reconnect</code>, <code>/devices/block</code>, <code>/devices/unblock</code></td><td><code>{"token":"…","name":"…"}</code></td></tr>
 <tr><td><code>/tunnels/pause</code>, <code>/tunnels/resume</code></td><td><code>{"key":"…"}</code> from <code>/overview</code></td></tr>
-<tr><td><code>/ports/close</code>, <code>/ports/open</code></td><td><code>{"from":20005}</code> or <code>{"from":20010,"to":20019}</code>. <code>close</code> blocks public access, <code>open</code> allows it</td></tr>
+<tr><td><code>/ports/save</code></td><td><code>{"add":[{"from":20005},{"from":20010,"to":20019,"note":"cameras"}],"remove":[{"from":20007}]}</code>. <code>add</code> blocks public access and <code>remove</code> allows it, in one step. Either can be left out</td></tr>
 <tr><td><code>/tokens/add</code>, <code>/tokens/limits</code></td><td><code>{"name":"…","subdomains":["pi"],"ports":[20020,20039],"maxTunnels":4}</code></td></tr>
 <tr><td><code>/tokens/replace</code>, <code>/tokens/revoke</code></td><td><code>{"name":"…"}</code></td></tr>
 <tr><td><code>/tokens/reload</code>, <code>/visitors/clear</code></td><td><code>{}</code></td></tr>

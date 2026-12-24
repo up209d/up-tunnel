@@ -4,8 +4,9 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { MASK, SettingsError, readAlertSettings, type Alerter, type AlertSettings } from "./alerts.js";
 import type { Config } from "./config.js";
 import type { ControlPlane } from "./control.js";
-import { deviceKey } from "./keys.js";
+import { cleanText, deviceKey } from "./keys.js";
 import { logger } from "./log.js";
+import { MAX_NOTE, samePorts, type PortRange } from "./policy.js";
 import type { Registry } from "./registry.js";
 import type { State } from "./state.js";
 import { SERVER_SERIES } from "./stats.js";
@@ -290,28 +291,27 @@ export class AdminServer {
       return { ok: true, saved: await saved };
     },
 
-    "/ports/close": async (b) => {
-      const { from, to } = portsOf(b);
+    "/ports/save": async (b) => {
+      const remove = portsOf(b.remove);
+      const add = portsOf(b.add);
+      if (!remove.length && !add.length) throw new HttpError(400, "invalid", "Enter at least one port.");
       const [min, max] = [this.cfg.tcpPortMin, this.cfg.tcpPortMax];
-      if (from < min || to > max) {
+      const outside = add.find((p) => p.from < min || p.to > max);
+      if (outside) {
         // Accepting it would suggest protection this server cannot give.
-        throw new HttpError(400, "invalid", `Only this server's TCP tunnel ports can be blocked: ${min} to ${max}.`);
+        throw new HttpError(400, "invalid", `${portText(outside)} is not a TCP tunnel port of this server. Those are ${min} to ${max}.`);
       }
-      const clash = this.state.policy.localPorts.find((p) => from <= p.to && to >= p.from);
-      if (clash) throw new HttpError(409, "conflict", `The list already has ${portText(clash)}. Remove that first to change it.`);
-      const saved = this.state.policy.closePorts(from, to);
-      this.registry.cutOutside(from, to);
-      this.note(`block public access to ${portText({ from, to })}`);
-      return { ok: true, saved: await saved };
-    },
+      const gone = remove.find((r) => !this.state.policy.localPorts.some((p) => samePorts(p, r)));
+      if (gone) throw new HttpError(409, "conflict", `${portText(gone)} is no longer in the list. Someone else may have changed it.`);
 
-    "/ports/open": async (b) => {
-      const { from, to } = portsOf(b);
-      if (!this.state.policy.localPorts.some((p) => p.from === from && p.to === to)) {
-        throw new HttpError(404, "not_found", `The list has no entry for ${portText({ from, to })}.`);
-      }
-      const saved = this.state.policy.openPorts(from, to);
-      this.note(`allow public access to ${portText({ from, to })}`);
+      const saved = this.state.policy.changePorts(remove, add);
+      for (const p of add) this.registry.cutOutside(p.from, p.to);
+      const list = (ports: PortRange[]) => ports.map(portText).join(", ");
+      this.note(
+        !remove.length ? `block public access to ${list(add)}`
+        : !add.length ? `allow public access to ${list(remove)}`
+        : `change ports blocked from the internet: ${list(remove)} to ${list(add)}`,
+      );
       return { ok: true, saved: await saved };
     },
 
@@ -488,17 +488,20 @@ function deviceOf(b: Json): { token: string; name: string } {
   return { token: text(b.token), name: text(b.name) };
 }
 
-/** One port, or first to last. */
-function portsOf(b: Json): { from: number; to: number } {
-  const from = b.from;
-  const to = b.to ?? from;
-  if (!Number.isInteger(from) || !Number.isInteger(to) || (from as number) > (to as number)) {
-    throw new HttpError(400, "invalid", "Enter a port like 20005, or a range like 20010-20019.");
-  }
-  return { from: from as number, to: to as number };
+function portsOf(value: unknown): Array<PortRange & { note?: string }> {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 200) throw new HttpError(400, "invalid", "Ports must be a list of at most 200 entries.");
+  return value.map((p) => {
+    const from = p?.from;
+    const to = p?.to ?? from;
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from > to) {
+      throw new HttpError(400, "invalid", "Each entry needs a port, or a first and last port.");
+    }
+    return { from, to, note: cleanText(p.note, MAX_NOTE) || undefined };
+  });
 }
 
-const portText = (p: { from: number; to: number }) => (p.from === p.to ? `port ${p.from}` : `ports ${p.from}-${p.to}`);
+const portText = (p: PortRange) => (p.from === p.to ? `${p.from}` : `${p.from}-${p.to}`);
 
 function limitsOf(b: Json): TokenLimits {
   return {

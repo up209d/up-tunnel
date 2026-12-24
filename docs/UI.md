@@ -178,7 +178,7 @@ list in `ui/public/theme.js`. White text sits on `--b1`, `--b2` and `--b3`, so k
 | Reconnect | Drops the session | Comes back by itself, usually within seconds | Not needed |
 | Block | Drops the device and refuses its token + name, even after a restart | Keeps running and retrying, at most about once a minute | Unblock. It returns at its next try |
 | Pause | Cuts live connections. Visitors get a 503 page, or a closed connection for TCP | Nothing. It doesn't know | Resume, effective at once |
-| Block public access | Refuses outside connections to a TCP port, and cuts the ones that are open | Nothing. It doesn't know | Remove it from the list, effective at once |
+| Block (a port) | Refuses outside connections to a TCP port, and cuts the ones that are open | Nothing. It doesn't know | Remove the port, effective at once |
 | Edit limits | Drops every device on the token once | Reconnects under the new limits | Edit again |
 | Replace secret | Drops every device on the token | **Exits.** It needs the new secret and a restart | Not possible. Replace again |
 | Revoke | Removes the token and drops its devices | **Exits** | Add a new token |
@@ -191,9 +191,20 @@ list in `ui/public/theme.js`. White text sits on `--b1`, `--b2` and `--b3`, so k
 
 ### Block a TCP port from the internet
 
-**Tunnels** has a list called **Ports blocked from the internet**. Type a port (`20005`) or a range
-(`20010-20019`) and press **Block public access**. Press **Remove** to make it public again. No restart
-and no firewall change is needed, and the list survives restarts.
+**Tunnels** has a table called **Ports blocked from the internet**. No restart and no firewall change is
+needed, and the table survives restarts.
+
+| To | Do this |
+|---|---|
+| Block one port | Type `20005` in the first row and press **Block** or Enter |
+| Block several | Separate them with commas: `20005, 20007, 20010-20019`. Each becomes its own row |
+| Block a range | `20010-20019` |
+| Block a tunnel that is open now | Press its port next to **Public now**, then **Block** |
+| Change a row | Press **Edit**, change the ports or the note, then **Save** or Enter. Escape cancels |
+| Make ports public again | **Remove** on a row, or tick several and press **Remove selected** |
+
+While you type, the row says what will happen, for example which tunnels lose outside access or which
+ports become public again. Entries that overlap are joined into one.
 
 ![The list of ports blocked from the internet](images/ui-ports.jpg)
 
@@ -371,7 +382,7 @@ api /tokens/reload   -d '{}'
 |---|---|
 | `/devices/reconnect`, `/devices/block`, `/devices/unblock` | `{"token":"…","name":"…"}` |
 | `/tunnels/pause`, `/tunnels/resume` | `{"key":"…"}` from `/overview` |
-| `/ports/close`, `/ports/open` | `{"from":20005}` or `{"from":20010,"to":20019}`. `close` blocks public access, `open` allows it |
+| `/ports/save` | `{"add":[{"from":20005},{"from":20010,"to":20019,"note":"cameras"}],"remove":[{"from":20007}]}`. `add` blocks public access and `remove` allows it, in one step. Either can be left out |
 | `/tokens/add`, `/tokens/limits` | `{"name":"…","subdomains":["pi"],"ports":[20020,20039],"maxTunnels":4}` |
 | `/tokens/replace`, `/tokens/revoke` | `{"name":"…"}` |
 | `/tokens/reload`, `/visitors/clear` | `{}` |

@@ -23,6 +23,7 @@ export interface LocalPorts {
   from: number;
   to: number;
   at: number;
+  note?: string;
 }
 
 interface PolicyData {
@@ -31,6 +32,12 @@ interface PolicyData {
   /** Missing from files written before this existed. */
   localPorts?: LocalPorts[];
 }
+
+export type PortRange = Pick<LocalPorts, "from" | "to">;
+
+export const MAX_NOTE = 80;
+export const samePorts = (a: PortRange, b: PortRange) => a.from === b.from && a.to === b.to;
+const overlaps = (a: PortRange, b: PortRange) => a.from <= b.to && a.to >= b.from;
 
 const validPorts = (list: unknown): boolean =>
   list === undefined ||
@@ -105,13 +112,25 @@ export class Policy {
     return this.commit();
   }
 
-  closePorts(from: number, to: number): Promise<boolean> {
-    this.file.data.localPorts = [...this.localPorts, { from, to, at: Date.now() }].sort((a, b) => a.from - b.from);
-    return this.commit();
-  }
-
-  openPorts(from: number, to: number): Promise<boolean> {
-    this.file.data.localPorts = this.localPorts.filter((p) => p.from !== from || p.to !== to);
+  /**
+   * Replaces and adds entries in one step, so an edited port is never open in between.
+   * Entries that overlap become one, which cannot open a port or close one nobody listed.
+   */
+  changePorts(remove: readonly PortRange[], add: ReadonlyArray<PortRange & { note?: string }>): Promise<boolean> {
+    const gone = this.localPorts.filter((p) => remove.some((r) => samePorts(r, p)));
+    let list = this.localPorts.filter((p) => !gone.includes(p));
+    for (const entry of add) {
+      const joined = list.filter((p) => overlaps(p, entry));
+      const notes = entry.note ? [entry.note] : [...new Set(joined.flatMap((p) => p.note ?? []))];
+      const merged: LocalPorts = {
+        from: Math.min(entry.from, ...joined.map((p) => p.from)),
+        to: Math.max(entry.to, ...joined.map((p) => p.to)),
+        at: Math.min(Date.now(), ...[...joined, ...gone.filter((p) => overlaps(p, entry))].map((p) => p.at)),
+      };
+      if (notes.length) merged.note = notes.join(", ").slice(0, MAX_NOTE);
+      list = [...list.filter((p) => !joined.includes(p)), merged];
+    }
+    this.file.data.localPorts = list.sort((a, b) => a.from - b.from);
     return this.commit();
   }
 

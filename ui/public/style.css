@@ -155,6 +155,12 @@ td .btns { display: flex; gap: 6px; justify-content: flex-end; }
 .spark path { fill: none; stroke: var(--s1); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .spark path.area { fill: color-mix(in srgb, var(--s1) 18%, transparent); stroke: none; }
 
+.card[data-key="ports"] > header { min-height: 48px; }
+.ports-intro { display: grid; gap: 12px; }
+.ports .pick { width: 1px; padding-right: 0; } .ports .pick input { width: 17px; height: 17px; margin: 0; accent-color: var(--accent); vertical-align: middle; }
+.ports .editing { background: var(--hover); } .ports .editing input { min-width: 150px; min-height: 36px; }
+.ports .editing .lead { width: 30%; } .ports .editing .info { color: var(--muted); min-width: 170px; } .ports .editing .info.error { color: var(--bad); }
+
 /* ---- charts ------------------------------------------------------------------ */
 .chart { position: relative; padding: 8px 20px 16px; touch-action: pan-y; }
 .chart svg { display: block; width: 100%; height: 250px; overflow: visible; }
@@ -204,7 +210,6 @@ dl.facts dt { color: var(--muted); font-size: 12.5px; } dl.facts dd { font-weigh
 /* ---- forms ------------------------------------------------------------------ */
 .field { display: grid; gap: 6px; }
 .field > label, .field > .label { font-weight: 600; font-size: 13px; }
-.ports { margin-top: 14px; } .ports input { flex: 1 1 200px; width: auto; max-width: 280px; }
 .field .hint { color: var(--muted); font-size: 12.5px; }
 input:not([type="checkbox"]), select, textarea { width: 100%; min-height: 40px; padding: 8px 12px; border-radius: 11px; border: 1px solid color-mix(in srgb, var(--muted) 45%, transparent); background: var(--field); transition: border-color .15s, box-shadow .15s; }
 select { appearance: none; padding-right: 32px; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(-45deg, transparent 50%, var(--muted) 50%); background-position: right 17px center, right 12px center; background-size: 5px 5px; background-repeat: no-repeat; }
@@ -287,6 +292,8 @@ dialog.palette { width: min(600px, calc(100vw - 28px)); margin-top: 12vh; }
   table.stack td { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 0; border: 0; text-align: right; }
   table.stack td::before { content: attr(data-label); color: var(--muted); font-size: 12.5px; flex: none; }
   table.stack td.lead { text-align: left; min-width: 0; } table.stack .spark { margin-left: auto; } table.stack td.lead::before, table.stack td.acts::before { content: none; }
+  .ports .editing td:not(.acts) { display: block; text-align: left; } .ports .editing .lead, .ports .editing .info { width: auto; min-width: 0; }
+  .ports .editing td.pick { display: none; } .ports tr:not(.editing) td.pick { justify-content: flex-start; width: auto; padding: 0; }
   table.stack td.acts .btns { flex-wrap: wrap; justify-content: flex-start; width: 100%; margin-top: 4px; }
   .feed li { padding: 10px 16px; }
 }

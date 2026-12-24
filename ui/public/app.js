@@ -331,47 +331,165 @@ function devicePage(params) {
   };
 }
 
-const portText = (p) => (p.from === p.to ? `port ${p.from}` : `ports ${p.from}–${p.to}`);
+const portText = (p) => (p.from === p.to ? `${p.from}` : `${p.from}–${p.to}`);
+const portKey = (p) => `${p.from}-${p.to}`;
+const within = (port, list) => list.some((p) => port >= p.from && port <= p.to);
+const plural = (n, word) => `${number(n)} ${word}${n === 1 ? "" : "s"}`;
 
-/** Ports only the server machine itself may use. The form outlives renders, so typing is not lost. */
+/** "20005, 20010-20019" as [{from, to}, …]. Throws a sentence saying which part is wrong. */
+function parsePorts(text, [min, max]) {
+  const parts = text.replace(/\s*([-–—]|\bto\b)\s*/gi, "-").split(/[\s,;]+/).filter(Boolean);
+  if (!parts.length) throw new Error("Enter at least one port.");
+  return parts.map((part) => {
+    const [, a, b] = /^(\d+)(?:-(\d+))?$/.exec(part) ?? [];
+    if (!a) throw new Error(`"${part}" is not a port or a range.`);
+    const [from, to] = [Number(a), Number(b ?? a)].sort((x, y) => x - y);
+    if (from < min || to > max) throw new Error(`${portText({ from, to })} is outside ${min}–${max}, the TCP tunnel ports of this server.`);
+    return { from, to };
+  });
+}
+
+/**
+ * Ports only the server machine itself may use, as a table that is edited in place. Rows being
+ * typed in are kept across renders, so the two-second refresh never takes the text away.
+ */
 function portsCard() {
-  const input = h("input", { id: "f-port", placeholder: "20005 or 20010-20019", required: true, autocomplete: "off", spellcheck: "false" });
-  const error = h("p.error", { role: "alert" });
-  const submit = h("button.btn.primary", { type: "submit" }, icon("block"), "Block public access");
-  const form = h("form.ports", { "data-keep": true, "data-key": "ports-form", onsubmit: (e) => {
-    e.preventDefault();
-    busy(submit, async () => {
-      const [, from, to] = /^\s*(\d+)\s*(?:[-–]\s*(\d+)\s*)?$/.exec(input.value) ?? [];
-      const ports = { from: from && Number(from), to: Number(to ?? from) };
-      done(await api("ports/close", ports), `Public access to ${portText(ports)} is blocked`);
-      input.value = "";
-      await poll();
-    }, error);
-  } }, h("div.field", null, h("label", { for: "f-port" }, "Port or range"), h("div.row", null, input, submit)), error);
+  const chosen = new Set();
+  let editing = null;
+  const listed = () => live.data.tcpPorts.localOnly;
+  const users = (list) => live.data.tunnels.filter((t) => t.port && within(t.port, list));
 
-  const open = (p) => confirm({
-    title: `Allow public access to ${portText(p)}?`,
-    text: "Anyone on the internet can connect again, if your firewall lets them through.",
-    yes: "Allow public access",
-    run: async () => { done(await api("ports/open", { from: p.from, to: p.to }), `Public access to ${portText(p)} is allowed`); poll(); },
+  /** The row for adding, or for changing `entry`. */
+  function editor(entry) {
+    let failed = false;
+    const enter = { onkeydown: (e) => {
+      if (e.key === "Enter") { e.preventDefault(); save(); }
+      if (e.key === "Escape" && entry) { e.preventDefault(); stop(); }
+    } };
+    const ports = h("input", { ...enter, "aria-label": entry ? "Ports" : "Ports to block", placeholder: "20005, 20007, 20010-20019", autocomplete: "off", spellcheck: "false",
+      value: entry ? portKey(entry).replace(/^(\d+)-\1$/, "$1") : "", oninput: () => { failed = false; sync(); }, onblur: () => { if (ports.value.trim()) check(); } });
+    const note = h("input", { ...enter, "aria-label": "Note", placeholder: "Note (optional)", maxlength: "80", autocomplete: "off", value: entry?.note ?? "" });
+    const info = h("div.small.info", { role: "status" });
+    const say = (text, bad) => { failed = bad; if (info.textContent !== text) info.textContent = text; info.classList.toggle("error", bad); };
+    const button = h("button.btn.small.primary", { type: "button", onclick: () => save() }, icon(entry ? "check" : "plus"), entry ? "Save" : "Block");
+
+    const parse = () => parsePorts(ports.value, live.data.tcpPorts.range);
+    const check = () => { try { parse(); return true; } catch (err) { say(err.message, true); return false; } };
+
+    /** Says what pressing the button would do. Mistakes wait until the typing stops. */
+    function sync() {
+      if (failed) return;
+      let list;
+      try { list = parse(); } catch { return say(entry ? "" : "One port, several, or a range. Separate them with commas.", false); }
+      const others = listed().filter((p) => p !== entry && !(entry && portKey(p) === portKey(entry)));
+      const all = new Set(list.flatMap((p) => Array.from({ length: p.to - p.from + 1 }, (_, i) => p.from + i)));
+      const fresh = [...all].filter((p) => !within(p, others) && !(entry && within(p, [entry])));
+      const freed = entry ? Array.from({ length: entry.to - entry.from + 1 }, (_, i) => entry.from + i).filter((p) => !all.has(p) && !within(p, others)) : [];
+      const joins = others.filter((o) => list.some((p) => p.from <= o.to && p.to >= o.from));
+      const hit = users(list).filter((t) => !t.localOnly);
+      say([
+        fresh.length ? `Blocks ${fresh.length === 1 ? `port ${fresh[0]}` : plural(fresh.length, "port")}.` : !entry ? "Already blocked." : "",
+        freed.length ? `Makes ${freed.length === 1 ? `port ${freed[0]}` : plural(freed.length, "port")} public again.` : "",
+        hit.length ? `Closes outside access to ${hit.map((t) => `${t.device} (${t.port})`).join(", ")}.` : "",
+        fresh.length && joins.length ? `Joins ${joins.map(portText).join(", ")}.` : "",
+      ].filter(Boolean).join(" "), false);
+    }
+
+    function stop() {
+      editing = null;
+      refresh();
+      document.querySelector(`tr[data-key="${portKey(entry)}"] .btns button`)?.focus();
+    }
+
+    function save() {
+      if (!check()) return ports.focus();
+      const add = parse().map((p) => ({ ...p, note: note.value.trim() }));
+      busy(button, async () => {
+        try {
+          const res = await api("ports/save", { remove: entry ? [{ from: entry.from, to: entry.to }] : [], add });
+          done(res, entry ? "Ports changed" : `Public access to ${add.map(portText).join(", ")} is blocked`);
+        } catch (err) { return say(err.message, true); }
+        if (entry) editing = null;
+        else { ports.value = note.value = ""; failed = false; ports.focus(); }
+        await poll();
+      });
+    }
+
+    const el = h("tr.editing", { "data-keep": true, "data-key": entry ? `edit-${portKey(entry)}` : "add" },
+      h("td.pick"), h("td.lead", null, ports), h("td", null, note), h("td.wide", { colspan: "2" }, info),
+      acts(button, entry ? h("button.btn.small", { type: "button", onclick: stop }, "Cancel") : null));
+    return { el, sync, entry, ports };
+  }
+
+  const adder = editor(null);
+
+  const edit = (p) => {
+    editing = editor(p);
+    refresh();
+    editing.ports.focus();
+    editing.ports.select();
+  };
+
+  const remove = (list) => confirm({
+    title: list.length === 1 ? `Allow public access to ${portText(list[0])}?` : `Allow public access to ${list.length} entries?`,
+    text: ["Anyone on the internet can connect again, if your firewall lets them through.", users(list).length ? "Tunnels that become public:" : null],
+    affected: users(list).map((t) => `${t.device} (${t.port})`),
+    yes: "Allow public access", danger: true,
+    run: async () => {
+      done(await api("ports/save", { remove: list.map(({ from, to }) => ({ from, to })) }), `Public access to ${list.map(portText).join(", ")} is allowed`);
+      poll();
+    },
   });
 
+  const pick = (key, on) => { if (on) chosen.add(key); else chosen.delete(key); refresh(); };
+  const box = (label, checked, onchange) => h("input", { type: "checkbox", "aria-label": label, checked, onchange });
+
+  const row = (p) => {
+    const key = portKey(p), used = users([p]);
+    return h("tr", { "data-key": key },
+      h("td.pick", null, box(`Select ${portText(p)}`, chosen.has(key), (e) => pick(key, e.target.checked))),
+      lead(h("span.name.mono", null, portText(p)), p.to > p.from ? h("div.sub", null, plural(p.to - p.from + 1, "port")) : null),
+      td("Note", p.note ? h("span.wrap", null, p.note) : h("span.muted", null, "–")),
+      td("Used by", used.length
+        ? [used.slice(0, 4).map((t) => h("div", null, t.device, h("span.muted", null, ` ${t.port} to ${t.target}`))), used.length > 4 ? h("div.sub", null, `and ${used.length - 4} more`) : null]
+        : h("span.muted", null, "No tunnel right now")),
+      td("Blocked since", h("span.nowrap", null, when(p.at))),
+      acts(small("Edit", "edit", () => edit(p)), small("Remove", "trash", () => remove([p]), true)));
+  };
+
   return () => {
-    const { range, localOnly } = live.data.tcpPorts;
-    const users = (p) => live.data.tunnels.filter((t) => t.port >= p.from && t.port <= p.to);
+    const { range } = live.data.tcpPorts;
+    const list = listed();
+    const keys = list.map(portKey);
+    for (const key of chosen) if (!keys.includes(key)) chosen.delete(key);
+    // Gone when someone else changed the list meanwhile.
+    if (editing && !keys.includes(portKey(editing.entry))) editing = null;
+    adder.sync();
+    editing?.sync();
+    const open = live.data.tunnels.filter((t) => t.port && !t.localOnly);
+    const suggest = (t) => h("button.btn.small", { type: "button", "data-key": `s${t.key}`, "aria-label": `Add port ${t.port} of ${t.device}`, onclick: () => {
+      const text = adder.ports.value.trim().replace(/,$/, "");
+      if (!text.split(/[\s,]+/).includes(String(t.port))) adder.ports.value = text ? `${text}, ${t.port}` : String(t.port);
+      adder.ports.dispatchEvent(new Event("input"));
+      adder.ports.focus();
+    } }, icon("plus"), h("span.mono", null, t.port), h("span.muted", null, t.device));
+
     return h("section.card.solid", { "data-key": "ports" },
-      h("header", null, h("h2", null, "Ports blocked from the internet")),
-      h("div.pad", null,
-        h("p.muted", null, `Only programs on the server itself, such as nginx, can connect to these TCP ports. Every other port from ${range[0]} to ${range[1]} stays public.`),
-        keep(form)),
-      localOnly.length ? h("div.scroll", null, h("table.stack", null, headRow("Port", "Used by", "Blocked since", ""),
-        h("tbody", null, localOnly.map((p) => h("tr", { "data-key": `${p.from}-${p.to}` },
-          lead(h("span.name.mono", null, p.from === p.to ? p.from : `${p.from}–${p.to}`)),
-          td("Used by", users(p).length
-            ? users(p).map((t) => h("div", null, t.device, h("span.muted", null, ` to ${t.target}`)))
-            : h("span.muted", null, "No tunnel right now")),
-          td("Blocked since", h("span.nowrap", null, when(p.at))),
-          acts(small("Remove", "trash", () => open(p), true))))))) : null);
+      h("header", null, h("h2", null, "Ports blocked from the internet"),
+        chosen.size ? small(`Remove selected (${chosen.size})`, "trash", () => remove(list.filter((p) => chosen.has(portKey(p)))), true) : null),
+      h("div.pad.ports-intro", null,
+        h("p.muted", null, `Only programs on the server itself, such as nginx, can connect to the ports in this list. The rest of ${range[0]}–${range[1]} stays public.`),
+        open.length ? h("div.row", null, h("span.muted.small", null, "Public now:"), open.slice(0, 12).map(suggest)) : null),
+      h("div.scroll", null, h("table.stack.ports", null,
+        h("thead", null, h("tr", null,
+          h("th.pick", { scope: "col" }, list.length ? h("input", { type: "checkbox", "aria-label": "Select all", onchange: (e) => {
+            for (const key of keys) if (e.target.checked) chosen.add(key); else chosen.delete(key);
+            for (const b of e.target.closest("table").querySelectorAll("td.pick input")) b.checked = e.target.checked;
+            refresh();
+          } }) : null),
+          ["Ports", "Note", "Used by", "Blocked since"].map((n) => h("th", { scope: "col" }, n)), h("th", { scope: "col" }, h("span.sr", null, "Actions")))),
+        h("tbody", null, keep(adder.el),
+          list.map((p) => (editing && portKey(p) === portKey(editing.entry) ? keep(editing.el) : row(p)))))));
   };
 }
 
