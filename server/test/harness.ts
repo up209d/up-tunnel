@@ -56,7 +56,7 @@ export async function startServer(tmp: { dir: string; tokensFile: string }, over
     ...over,
   };
   const state = await State.open(cfg.stateDir, cfg.stateMaxBytes);
-  const tcp = new TcpFrontend(cfg);
+  const tcp = new TcpFrontend(cfg, state.policy);
   const registry = new Registry(cfg, (t) => tcp.bind(t), state);
   const control = new ControlPlane(cfg, registry, state);
   const http = new HttpFrontend(cfg, registry);

@@ -147,8 +147,18 @@ export class AgentSession implements StreamPeer {
 
   /** Cuts every live connection through one tunnel, leaving the others alone. */
   endStreams(tunnel: Tunnel): void {
+    this.cut(tunnel, "tunnel_paused", () => true);
+  }
+
+  /** Cuts the connections that came from another machine. */
+  endOutsideStreams(tunnel: Tunnel): void {
+    this.cut(tunnel, "port_local_only", (stream) => !stream.local);
+  }
+
+  private cut(tunnel: Tunnel, reason: string, which: (stream: Stream) => boolean): void {
     for (const [id, t] of [...this.streamTunnels]) {
-      if (t === tunnel) this.streams.get(id)?.destroy("tunnel_paused");
+      const stream = this.streams.get(id);
+      if (t === tunnel && stream && which(stream)) stream.destroy(reason);
     }
   }
 

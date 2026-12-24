@@ -29,7 +29,7 @@ uptunnel tcp 22 --remote-port 20022 --subdomain mac   # -> ssh -p 20022 you@mac.
 | **[SERVER-SETUP.md](docs/SERVER-SETUP.md)** | Full remote install: DNS, security group, Node, systemd, nginx, wildcard TLS |
 | **[CLIENT-SETUP.md](docs/CLIENT-SETUP.md)** | Both agents, per-platform, config file, connection lifetime, run-as-a-service |
 | **[USAGE.md](docs/USAGE.md)** | Recipes: web apps, webhooks, SSH, MQTT, LAN access, monitoring |
-| **[EXAMPLES.md](docs/EXAMPLES.md)** | 24 worked scenarios: what to type, what you'll see, how it works, what failure looks like |
+| **[EXAMPLES.md](docs/EXAMPLES.md)** | 25 worked scenarios: what to type, what you'll see, how it works, what failure looks like |
 | **[UI.md](docs/UI.md)** | The optional web UI: devices, traffic, visitors, controls, tokens and alerts |
 | **[TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)** | Every error code and what to do about it |
 | **[PROTOCOL.md](docs/PROTOCOL.md)** | The wire protocol, for writing an agent in another language |
@@ -56,7 +56,7 @@ client ships a `Pipfile` and a committed `Pipfile.lock`.
 ![The web UI's overview page](docs/images/ui-overview.jpg)
 
 See every device and tunnel, traffic, uptime and visitors. Reconnect or block devices, pause tunnels,
-manage tokens and get offline alerts. Fill in `ui/.env`, then run this from `server/`:
+block TCP ports from the internet, manage tokens and get offline alerts. Fill in `ui/.env`, then run this from `server/`:
 
 ```bash
 npm run start:prod:ui     # server and UI; `npm run start:prod` stays headless

@@ -2035,7 +2035,7 @@ your own site can read the cookie. If you need real user accounts, put a login i
 <details>
 <summary>18. Find out why a device keeps dropping</summary>
 <p><strong>Scenario.</strong> <code>pi-garage</code> feels unreliable. You want to know whether the problem is its Wi-Fi, its
-power, or the server. You need the <a href="#ui">web UI</a> for this example and the next six.</p>
+power, or the server. You need the <a href="#ui">web UI</a> for this example and the next seven.</p>
 <p><strong>In the web UI</strong></p>
 <ol>
 <li>Open <strong>Devices</strong> and look at the drops and availability of <code>pi-garage</code>.</li>
@@ -2203,6 +2203,34 @@ is full.</p>
 compare your configuration with <code>deploy/nginx/uptunnel.conf</code>. An SSH session or WebSocket appears only
 once it ends. If the list stays empty, check that the visitor log is on under <strong>Settings</strong>.</p>
 </details>
+
+<details>
+<summary>25. Keep a TCP port private to the server</summary>
+<p><strong>Scenario.</strong> A device shares its database on port 20005. A program on the server, such as nginx, needs
+it, but nobody on the internet should reach it. You don't want to touch the firewall.</p>
+<p><strong>In the web UI</strong></p>
+<ol>
+<li>Open <strong>Tunnels</strong> and find <strong>Ports blocked from the internet</strong>.</li>
+<li>Type <code>20005</code> and press <strong>Block public access</strong>.</li>
+</ol>
+<p><strong>What to expect.</strong> The tunnel gets the label <strong>Local only</strong>. On the server the port still works.</p>
+<div class="cmd" data-where="server">
+<div class="cmd-head"><span class="loc">on the server</span><button class="copy">Copy</button></div>
+<pre><code>nc -vz 127.0.0.1 20005</code></pre>
+</div>
+<p>From any other computer the connection is reset. Outside connections that were open are cut at once.</p>
+<p>To use it from your own computer, go through SSH and connect to <code>localhost:20005</code>.</p>
+<div class="cmd" data-where="device">
+<div class="cmd-head"><span class="loc">on your computer</span><button class="copy">Copy</button></div>
+<pre><code>ssh -L 20005:127.0.0.1:20005 you@tunnel.example.com</code></pre>
+</div>
+<p><strong>How it works.</strong> The server looks at where each connection comes from, and passes on only those from
+its own machine. The device isn't told and needs no change. The list is saved, so it survives restarts.</p>
+<p><strong>If it goes wrong.</strong> <code>nc -vz</code> from outside may still say the port is open, because the server accepts
+the connection before refusing it. Try to exchange data instead: nothing gets through. If nginx
+forwards a public address to the port, visitors still reach it that way. Protect that address in nginx.
+To make the port public again, press <strong>Remove</strong>.</p>
+</details>
     </section>
 
     <section id="ui">
@@ -2348,7 +2376,7 @@ reserved.</p>
 <tr><td>Overview</td><td>Devices online, tunnels, connections, live and past traffic, recent activity, and how busy the server machine is</td><td></td></tr>
 <tr><td>Devices</td><td>Every device ever seen: status, availability, latency, addresses, connects and drops</td><td>Reconnect, block, unblock</td></tr>
 <tr><td>One device</td><td>Its tunnels, traffic, online and offline timeline, and why each session ended</td><td>The same</td></tr>
-<tr><td>Tunnels</td><td>Each public address, where it leads, and its traffic</td><td>Pause, resume</td></tr>
+<tr><td>Tunnels</td><td>Each public address, where it leads, and its traffic. Which TCP ports are blocked from the internet</td><td>Pause, resume, block or allow public access to a port</td></tr>
 <tr><td>Visitors</td><td>Time, IP, request, browser, duration and size</td><td>Search, clear</td></tr>
 <tr><td>Activity</td><td>Connects, drops, refused tokens, alerts, and every action taken here</td><td>Filter</td></tr>
 <tr><td>Tokens</td><td>Each token, its limits and the devices using it</td><td>Add, limit, replace, revoke, load a hand edit</td></tr>
@@ -2374,6 +2402,7 @@ list in <code>ui/public/theme.js</code>. White text sits on <code>--b1</code>, <
 <tr><td>Reconnect</td><td>Drops the session</td><td>Comes back by itself, usually within seconds</td><td>Not needed</td></tr>
 <tr><td>Block</td><td>Drops the device and refuses its token + name, even after a restart</td><td>Keeps running and retrying, at most about once a minute</td><td>Unblock. It returns at its next try</td></tr>
 <tr><td>Pause</td><td>Cuts live connections. Visitors get a 503 page, or a closed connection for TCP</td><td>Nothing. It doesn't know</td><td>Resume, effective at once</td></tr>
+<tr><td>Block public access</td><td>Refuses outside connections to a TCP port, and cuts the ones that are open</td><td>Nothing. It doesn't know</td><td>Remove it from the list, effective at once</td></tr>
 <tr><td>Edit limits</td><td>Drops every device on the token once</td><td>Reconnects under the new limits</td><td>Edit again</td></tr>
 <tr><td>Replace secret</td><td>Drops every device on the token</td><td><strong>Exits.</strong> It needs the new secret and a restart</td><td>Not possible. Replace again</td></tr>
 <tr><td>Revoke</td><td>Removes the token and drops its devices</td><td><strong>Exits</strong></td><td>Add a new token</td></tr>
@@ -2384,6 +2413,30 @@ device out for good, revoke or replace its token.</li>
 <li>An agent that PM2 or systemd restarts after it exits keeps trying and being refused. Stop it there.</li>
 <li>The UI can't start an agent that isn't running, and can't show or change <code>require_header</code> and
 <code>require_cookie</code>. Those exist only on the device.</li>
+</ul>
+
+<h4 id="ui-block-a-tcp-port-from-the-internet">Block a TCP port from the internet</h4>
+<p><strong>Tunnels</strong> has a list called <strong>Ports blocked from the internet</strong>. Type a port (<code>20005</code>) or a range
+(<code>20010-20019</code>) and press <strong>Block public access</strong>. Press <strong>Remove</strong> to make it public again. No restart
+and no firewall change is needed, and the list survives restarts.</p>
+<img src="images/ui-ports.jpg" alt="The list of ports blocked from the internet" loading="lazy">
+<div class="tw"><table>
+<thead><tr><th>Connection to a blocked port</th><th>Result</th></tr></thead>
+<tbody>
+<tr><td>From another machine</td><td>Refused: "connection reset"</td></tr>
+<tr><td>From a program on the server, such as nginx or <code>curl localhost:20005</code></td><td>Works</td></tr>
+<tr><td>Through <code>ssh -L 20005:127.0.0.1:20005 you@tunnel.example.com</code></td><td>Works, because SSH connects from the server</td></tr>
+</tbody></table></div>
+<ul>
+<li><strong>It belongs to the port, not the device.</strong> You can add a port before any tunnel uses it.</li>
+<li><strong>Whatever nginx forwards to a blocked port is still public.</strong> Protect that in nginx.</li>
+<li><strong>Websites aren't covered.</strong> <code>http</code> tunnels have no port of their own. Use <code>require_header</code> or
+<code>require_cookie</code> on the device for those.</li>
+<li>Only ports from <code>TCP_PORT_MIN</code> to <code>TCP_PORT_MAX</code> can be added. The server has no say over others,
+such as 22.</li>
+<li>A port scan still sees the port as open, because the server accepts the connection before it can see
+where it came from. To hide it completely, close it in the firewall too.</li>
+<li>If the server runs in Docker, connections from the host can look like outside ones and be refused.</li>
 </ul>
 
 <h3 id="ui-tokens">Tokens</h3>
@@ -2464,7 +2517,7 @@ alert. A device you stop yourself does.</li>
 <tr><td><code>visitors-*.json</code></td><td>IP, method, path, browser, times, sizes</td><td>Newest, up to two thirds of the space</td></tr>
 <tr><td><code>traffic-*.json</code></td><td>Bytes and connections per device and tunnel</td><td>24 hours in 5-minute steps, 30 days by the hour, up to a quarter</td></tr>
 <tr><td><code>devices.json</code>, <code>uptime.json</code></td><td>Devices, past sessions, latest 1,000 events</td><td>Up to a twelfth</td></tr>
-<tr><td><code>policy.json</code>, <code>settings.json</code></td><td>Blocks, pauses, alert settings</td><td>Always</td></tr>
+<tr><td><code>policy.json</code>, <code>settings.json</code></td><td>Blocks, pauses, ports blocked from the internet, alert settings</td><td>Always</td></tr>
 </tbody></table></div>
 <ul>
 <li><strong>Size.</strong> <code>STATE_MAX_MB</code> (default 12) caps the total, and the oldest records go first. At 12 MB,
@@ -2476,7 +2529,8 @@ and on a normal stop, so a crash can lose the last half minute.</li>
 Cap those with <code>pm2 install pm2-logrotate</code>.</li>
 <li><strong>Backup.</strong> Copy the <code>state</code> folder and <code>tokens.json</code>. Both are private: keep copies out of git.</li>
 <li><strong>Start again.</strong> Stop the server, delete the <code>state</code> folder, start it. Devices reappear as they
-connect. This also removes blocks, pauses and alert settings.</li>
+connect. This also removes blocks, pauses and alert settings, and
+<strong>makes blocked ports public again</strong>.</li>
 </ul>
 
 <h4 id="ui-visitor-privacy">Visitor privacy</h4>
@@ -2539,6 +2593,7 @@ api /tokens/reload   -d '{}'</code></pre>
 <tbody>
 <tr><td><code>/devices/reconnect</code>, <code>/devices/block</code>, <code>/devices/unblock</code></td><td><code>{"token":"…","name":"…"}</code></td></tr>
 <tr><td><code>/tunnels/pause</code>, <code>/tunnels/resume</code></td><td><code>{"key":"…"}</code> from <code>/overview</code></td></tr>
+<tr><td><code>/ports/close</code>, <code>/ports/open</code></td><td><code>{"from":20005}</code> or <code>{"from":20010,"to":20019}</code>. <code>close</code> blocks public access, <code>open</code> allows it</td></tr>
 <tr><td><code>/tokens/add</code>, <code>/tokens/limits</code></td><td><code>{"name":"…","subdomains":["pi"],"ports":[20020,20039],"maxTunnels":4}</code></td></tr>
 <tr><td><code>/tokens/replace</code>, <code>/tokens/revoke</code></td><td><code>{"name":"…"}</code></td></tr>
 <tr><td><code>/tokens/reload</code>, <code>/visitors/clear</code></td><td><code>{}</code></td></tr>
@@ -2559,7 +2614,7 @@ would make the agent report errors and retry.</li>
 <li><strong>Blocking uses its own code</strong> (<code>blocked</code>, 4003). The code for a wrong token makes agents exit, so an
 unblocked device would never return.</li>
 <li><strong>If <code>policy.json</code> is damaged, the server won't start.</strong> Starting without it would silently unblock
-everything. Damaged history files are only set aside as <code>*.damaged</code>.</li>
+everything and open blocked ports. Damaged history files are only set aside as <code>*.damaged</code>.</li>
 <li><strong>If the folder can't be written,</strong> the server still runs and the UI shows a warning. Traffic matters
 more than history.</li>
 </ul>
@@ -2836,8 +2891,15 @@ and start it again.</p>
 </details>
 <details>
 <summary><code>policy.json</code> is damaged and the server won't start</summary>
-<p>That file holds your blocks and pauses. The server won't guess, because guessing would let blocked
-devices back in. Restore it from a backup, or delete it and set the blocks again.</p>
+<p>That file holds your blocks, pauses and ports blocked from the internet. The server won't guess,
+because guessing would let blocked devices back in and make blocked ports public. Restore it from a
+backup, or delete it and set them again.</p>
+</details>
+<details>
+<summary>A TCP tunnel says "connection reset", but only from outside</summary>
+<p>Its port may be blocked from the internet. Look for the <strong>Local only</strong> label under <strong>Tunnels</strong>, and
+remove the port from <strong>Ports blocked from the internet</strong>. If the port isn't listed there, the
+service on the device may be closing the connection.</p>
 </details>
 <details>
 <summary>Changing a token fails with a file error</summary>

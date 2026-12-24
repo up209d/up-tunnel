@@ -204,6 +204,7 @@ dl.facts dt { color: var(--muted); font-size: 12.5px; } dl.facts dd { font-weigh
 /* ---- forms ------------------------------------------------------------------ */
 .field { display: grid; gap: 6px; }
 .field > label, .field > .label { font-weight: 600; font-size: 13px; }
+.ports { margin-top: 14px; } .ports input { flex: 1 1 200px; width: auto; max-width: 280px; }
 .field .hint { color: var(--muted); font-size: 12.5px; }
 input:not([type="checkbox"]), select, textarea { width: 100%; min-height: 40px; padding: 8px 12px; border-radius: 11px; border: 1px solid color-mix(in srgb, var(--muted) 45%, transparent); background: var(--field); transition: border-color .15s, box-shadow .15s; }
 select { appearance: none; padding-right: 32px; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(-45deg, transparent 50%, var(--muted) 50%); background-position: right 17px center, right 12px center; background-size: 5px 5px; background-repeat: no-repeat; }

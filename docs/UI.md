@@ -149,7 +149,7 @@ curl -s https://tunnel-ui.example.com/healthz     # -> ok
 | Overview | Devices online, tunnels, connections, live and past traffic, recent activity, and how busy the server machine is | |
 | Devices | Every device ever seen: status, availability, latency, addresses, connects and drops | Reconnect, block, unblock |
 | One device | Its tunnels, traffic, online and offline timeline, and why each session ended | The same |
-| Tunnels | Each public address, where it leads, and its traffic | Pause, resume |
+| Tunnels | Each public address, where it leads, and its traffic. Which TCP ports are blocked from the internet | Pause, resume, block or allow public access to a port |
 | Visitors | Time, IP, request, browser, duration and size | Search, clear |
 | Activity | Connects, drops, refused tokens, alerts, and every action taken here | Filter |
 | Tokens | Each token, its limits and the devices using it | Add, limit, replace, revoke, load a hand edit |
@@ -178,6 +178,7 @@ list in `ui/public/theme.js`. White text sits on `--b1`, `--b2` and `--b3`, so k
 | Reconnect | Drops the session | Comes back by itself, usually within seconds | Not needed |
 | Block | Drops the device and refuses its token + name, even after a restart | Keeps running and retrying, at most about once a minute | Unblock. It returns at its next try |
 | Pause | Cuts live connections. Visitors get a 503 page, or a closed connection for TCP | Nothing. It doesn't know | Resume, effective at once |
+| Block public access | Refuses outside connections to a TCP port, and cuts the ones that are open | Nothing. It doesn't know | Remove it from the list, effective at once |
 | Edit limits | Drops every device on the token once | Reconnects under the new limits | Edit again |
 | Replace secret | Drops every device on the token | **Exits.** It needs the new secret and a restart | Not possible. Replace again |
 | Revoke | Removes the token and drops its devices | **Exits** | Add a new token |
@@ -187,6 +188,30 @@ list in `ui/public/theme.js`. White text sits on `--b1`, `--b2` and `--b3`, so k
 - An agent that PM2 or systemd restarts after it exits keeps trying and being refused. Stop it there.
 - The UI can't start an agent that isn't running, and can't show or change `require_header` and
   `require_cookie`. Those exist only on the device.
+
+### Block a TCP port from the internet
+
+**Tunnels** has a list called **Ports blocked from the internet**. Type a port (`20005`) or a range
+(`20010-20019`) and press **Block public access**. Press **Remove** to make it public again. No restart
+and no firewall change is needed, and the list survives restarts.
+
+![The list of ports blocked from the internet](images/ui-ports.jpg)
+
+| Connection to a blocked port | Result |
+|---|---|
+| From another machine | Refused: "connection reset" |
+| From a program on the server, such as nginx or `curl localhost:20005` | Works |
+| Through `ssh -L 20005:127.0.0.1:20005 you@tunnel.example.com` | Works, because SSH connects from the server |
+
+- **It belongs to the port, not the device.** You can add a port before any tunnel uses it.
+- **Whatever nginx forwards to a blocked port is still public.** Protect that in nginx.
+- **Websites aren't covered.** `http` tunnels have no port of their own. Use `require_header` or
+  `require_cookie` on the device for those.
+- Only ports from `TCP_PORT_MIN` to `TCP_PORT_MAX` can be added. The server has no say over others,
+  such as 22.
+- A port scan still sees the port as open, because the server accepts the connection before it can see
+  where it came from. To hide it completely, close it in the firewall too.
+- If the server runs in Docker, connections from the host can look like outside ones and be refused.
 
 ## Tokens
 
@@ -273,7 +298,7 @@ Everything is stored as JSON files in `STATE_DIR` (default `server/state/`).
 | `visitors-*.json` | IP, method, path, browser, times, sizes | Newest, up to two thirds of the space |
 | `traffic-*.json` | Bytes and connections per device and tunnel | 24 hours in 5-minute steps, 30 days by the hour, up to a quarter |
 | `devices.json`, `uptime.json` | Devices, past sessions, latest 1,000 events | Up to a twelfth |
-| `policy.json`, `settings.json` | Blocks, pauses, alert settings | Always |
+| `policy.json`, `settings.json` | Blocks, pauses, ports blocked from the internet, alert settings | Always |
 
 - **Size.** `STATE_MAX_MB` (default 12) caps the total, and the oldest records go first. At 12 MB,
   that's roughly 30,000 visitor entries. One page view is often dozens of requests, so a busy site
@@ -284,7 +309,8 @@ Everything is stored as JSON files in `STATE_DIR` (default `server/state/`).
   Cap those with `pm2 install pm2-logrotate`.
 - **Backup.** Copy the `state` folder and `tokens.json`. Both are private: keep copies out of git.
 - **Start again.** Stop the server, delete the `state` folder, start it. Devices reappear as they
-  connect. This also removes blocks, pauses and alert settings.
+  connect. This also removes blocks, pauses and alert settings, and
+  **makes blocked ports public again**.
 
 ### Visitor privacy
 
@@ -345,6 +371,7 @@ api /tokens/reload   -d '{}'
 |---|---|
 | `/devices/reconnect`, `/devices/block`, `/devices/unblock` | `{"token":"…","name":"…"}` |
 | `/tunnels/pause`, `/tunnels/resume` | `{"key":"…"}` from `/overview` |
+| `/ports/close`, `/ports/open` | `{"from":20005}` or `{"from":20010,"to":20019}`. `close` blocks public access, `open` allows it |
 | `/tokens/add`, `/tokens/limits` | `{"name":"…","subdomains":["pi"],"ports":[20020,20039],"maxTunnels":4}` |
 | `/tokens/replace`, `/tokens/revoke` | `{"name":"…"}` |
 | `/tokens/reload`, `/visitors/clear` | `{}` |
@@ -365,7 +392,7 @@ means the change is in force but couldn't be written to disk. `/status` and `/he
 - **Blocking uses its own code** (`blocked`, 4003). The code for a wrong token makes agents exit, so an
   unblocked device would never return.
 - **If `policy.json` is damaged, the server won't start.** Starting without it would silently unblock
-  everything. Damaged history files are only set aside as `*.damaged`.
+  everything and open blocked ports. Damaged history files are only set aside as `*.damaged`.
 - **If the folder can't be written,** the server still runs and the UI shows a warning. Traffic matters
   more than history.
 

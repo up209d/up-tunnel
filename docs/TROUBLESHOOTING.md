@@ -374,8 +374,15 @@ and start it again.
 
 ### `policy.json` is damaged and the server won't start
 
-That file holds your blocks and pauses. The server won't guess, because guessing would let blocked
-devices back in. Restore it from a backup, or delete it and set the blocks again.
+That file holds your blocks, pauses and ports blocked from the internet. The server won't guess,
+because guessing would let blocked devices back in and make blocked ports public. Restore it from a
+backup, or delete it and set them again.
+
+### A TCP tunnel says "connection reset", but only from outside
+
+Its port may be blocked from the internet. Look for the **Local only** label under **Tunnels**, and
+remove the port from **Ports blocked from the internet**. If the port isn't listed there, the
+service on the device may be closing the connection.
 
 ### Changing a token fails with a file error
 

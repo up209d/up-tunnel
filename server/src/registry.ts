@@ -264,6 +264,14 @@ export class Registry {
     }
   }
 
+  /** Cuts outside visitors on ports that were just closed to the internet. */
+  cutOutside(from: number, to: number): void {
+    for (const tunnel of this.byId.values()) {
+      const port = tunnel.publicPort;
+      if (port !== undefined && port >= from && port <= to) tunnel.agent.endOutsideStreams(tunnel);
+    }
+  }
+
   closeAllFor(agent: AgentSession): void {
     for (const tunnel of [...agent.tunnels.values()]) this.close(tunnel);
   }

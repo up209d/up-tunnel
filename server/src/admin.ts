@@ -217,12 +217,14 @@ export class AdminServer {
       tokensPending: this.tokens.pending().changed,
       storageProblem: this.state.store.problem,
       system: this.system.current,
+      tcpPorts: { range: [this.cfg.tcpPortMin, this.cfg.tcpPortMax], localOnly: policy.localPorts },
       devices,
       tunnels: [
         ...live.map((t) => ({
           key: t.key, kind: t.kind, public: this.registry.publicAddress(t),
           target: `${t.target.host}:${t.target.port}`,
           token: t.agent.tokenName, device: t.agent.clientName,
+          port: t.publicPort ?? null, localOnly: t.publicPort !== undefined && policy.isLocalOnly(t.publicPort),
           online: true, paused: t.paused, since: t.createdAt,
           openConns: t.openConns, totalConns: t.totalConns,
           bytesIn: t.bytesToAgent, bytesOut: t.bytesFromAgent, spark: stats.spark(t.key),
@@ -230,6 +232,7 @@ export class AdminServer {
         // A paused tunnel whose device is away can still be resumed.
         ...policy.paused.filter((p) => !liveKeys.has(p.key)).map((p) => ({
           key: p.key, kind: p.kind, public: p.public, target: p.target, token: p.token, device: p.device,
+          port: null, localOnly: false,
           online: false, paused: true, since: p.at,
           openConns: 0, totalConns: 0, bytesIn: 0, bytesOut: 0, spark: stats.spark(p.key),
         })),
@@ -284,6 +287,31 @@ export class AdminServer {
       const saved = this.state.policy.resume(paused.key);
       this.registry.setPaused(paused.key, false);
       this.note(`resume ${paused.public}`, paused.token, paused.device);
+      return { ok: true, saved: await saved };
+    },
+
+    "/ports/close": async (b) => {
+      const { from, to } = portsOf(b);
+      const [min, max] = [this.cfg.tcpPortMin, this.cfg.tcpPortMax];
+      if (from < min || to > max) {
+        // Accepting it would suggest protection this server cannot give.
+        throw new HttpError(400, "invalid", `Only this server's TCP tunnel ports can be blocked: ${min} to ${max}.`);
+      }
+      const clash = this.state.policy.localPorts.find((p) => from <= p.to && to >= p.from);
+      if (clash) throw new HttpError(409, "conflict", `The list already has ${portText(clash)}. Remove that first to change it.`);
+      const saved = this.state.policy.closePorts(from, to);
+      this.registry.cutOutside(from, to);
+      this.note(`block public access to ${portText({ from, to })}`);
+      return { ok: true, saved: await saved };
+    },
+
+    "/ports/open": async (b) => {
+      const { from, to } = portsOf(b);
+      if (!this.state.policy.localPorts.some((p) => p.from === from && p.to === to)) {
+        throw new HttpError(404, "not_found", `The list has no entry for ${portText({ from, to })}.`);
+      }
+      const saved = this.state.policy.openPorts(from, to);
+      this.note(`allow public access to ${portText({ from, to })}`);
       return { ok: true, saved: await saved };
     },
 
@@ -459,6 +487,18 @@ function text(value: unknown): string {
 function deviceOf(b: Json): { token: string; name: string } {
   return { token: text(b.token), name: text(b.name) };
 }
+
+/** One port, or first to last. */
+function portsOf(b: Json): { from: number; to: number } {
+  const from = b.from;
+  const to = b.to ?? from;
+  if (!Number.isInteger(from) || !Number.isInteger(to) || (from as number) > (to as number)) {
+    throw new HttpError(400, "invalid", "Enter a port like 20005, or a range like 20010-20019.");
+  }
+  return { from: from as number, to: to as number };
+}
+
+const portText = (p: { from: number; to: number }) => (p.from === p.to ? `port ${p.from}` : `ports ${p.from}-${p.to}`);
 
 function limitsOf(b: Json): TokenLimits {
   return {

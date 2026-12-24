@@ -20,6 +20,16 @@ export interface StreamCounters {
 }
 
 /**
+ * Whether the other end is a program on this very machine, such as nginx. That is loopback,
+ * or one of the machine's own addresses, which then appears at both ends.
+ */
+export function fromThisMachine(socket: Socket): boolean {
+  const remote = (socket.remoteAddress ?? "").replace(/^::ffff:(?=\d+\.)/, "");
+  if (!remote) return false;
+  return remote === "::1" || remote.startsWith("127.") || socket.remoteAddress === socket.localAddress;
+}
+
+/**
  * One tunnelled connection: a public-side TCP socket bridged to a stream id on the
  * agent's WebSocket.
  *
@@ -40,6 +50,7 @@ export class Stream {
   bytesToAgent = 0;
   bytesFromAgent = 0;
   readonly openedAt = Date.now();
+  readonly local: boolean;
 
   constructor(
     readonly id: number,
@@ -49,6 +60,7 @@ export class Stream {
     window: number,
   ) {
     this.sendCredit = window;
+    this.local = fromThisMachine(socket);
     socket.setNoDelay(true);
 
     socket.on("data", (chunk: Buffer) => this.onSocketData(chunk));

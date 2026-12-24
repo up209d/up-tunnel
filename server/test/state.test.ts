@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { connect, type AddressInfo } from "node:net";
+import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
@@ -268,6 +269,101 @@ test("pausing cuts live connections, refuses new ones and outlives the session",
     assert.match(await get(s, "app"), /^HTTP\/1.1 503 /);
     await s.api("/tunnels/resume", { key: app.key });
     assert.match(await get(s, "app"), /^HTTP\/1.1 200 /);
+  }));
+
+// Dialling loopback from the machine's network address looks like a visitor from elsewhere:
+// the two ends differ and the far one is not loopback.
+const lan = Object.values(networkInterfaces()).flat().find((i) => i && i.family === "IPv4" && !i.internal)?.address;
+const fromOutside = (port: number) =>
+  new Promise<{ out: string; code?: string }>((resolve) => {
+    let out = "", code: string | undefined;
+    const c = connect({ port, host: "127.0.0.1", localAddress: lan }, () => c.write("hello"));
+    c.on("data", (d) => (out += d));
+    c.on("error", (e: NodeJS.ErrnoException) => (code = e.code));
+    c.on("close", () => resolve({ out, code }));
+  });
+
+test("a port blocked from the internet still answers this machine", { skip: !lan }, () =>
+  withServer(async (s) => {
+    const a = await agent(s, "pi4");
+    await a.open({ kind: "tcp", remotePort: 28730 });
+    await a.open({ kind: "tcp", remotePort: 28731 });
+    assert.match((await fromOutside(28730)).out, /200 OK/);
+
+    assert.equal((await s.api("/ports/close", { from: 28730 })).data.saved, true);
+    assert.deepEqual(await fromOutside(28730), { out: "", code: "ECONNRESET" });
+    assert.match(await request(28730, "hello"), /200 OK/, "local programs still get through");
+    assert.match((await fromOutside(28731)).out, /200 OK/, "other ports stay public");
+
+    const { data } = await s.api("/overview");
+    assert.deepEqual(data.tunnels.map((t: any) => [t.port, t.localOnly]), [[28730, true], [28731, false]]);
+    assert.deepEqual(data.tcpPorts.localOnly.map((p: any) => [p.from, p.to]), [[28730, 28730]]);
+
+    await s.api("/ports/open", { from: 28730 });
+    assert.match((await fromOutside(28730)).out, /200 OK/);
+  }));
+
+test("blocking a port cuts outside connections at once and leaves local ones", { skip: !lan }, () =>
+  withServer(async (s) => {
+    const a = await agent(s, "pi4", PI, null);
+    await a.open({ kind: "tcp", remotePort: 28732 });
+    const outside = fromOutside(28732);
+    let localDone = false;
+    const local = request(28732, "hello").then(() => (localDone = true));
+    await settle();
+    await s.api("/ports/close", { from: 28730, to: 28739 });
+    await outside;
+    await settle();
+    assert.equal(localDone, false);
+    assert.equal((await s.api("/overview")).data.tunnels[0].openConns, 1);
+    await a.stop();
+    await local;
+  }));
+
+test("blocked ports survive a restart, before any tunnel uses them", { skip: !lan }, async () => {
+  const tmp = tempDir();
+  try {
+    let s = await startServer(tmp);
+    await s.api("/ports/close", { from: 28740, to: 28745 });
+    await s.stop();
+    s = await startServer(tmp);
+    const a = await agent(s, "pi4");
+    await a.open({ kind: "tcp", remotePort: 28743 });
+    assert.equal((await fromOutside(28743)).out, "");
+    await s.stop();
+  } finally {
+    tmp.clean();
+  }
+});
+
+test("a state file from before ports could be blocked still loads", async () => {
+  const tmp = tempDir();
+  try {
+    mkdirSync(join(tmp.dir, "state"));
+    const file = join(tmp.dir, "state", "policy.json");
+    writeFileSync(file, JSON.stringify({ blocked: [{ token: "pi", name: "old", at: 1 }], paused: [] }));
+    const s = await startServer(tmp);
+    assert.deepEqual((await s.api("/overview")).data.tcpPorts.localOnly, []);
+    await s.api("/ports/close", { from: 28701 });
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).blocked.length, 1);
+    await s.stop();
+    writeFileSync(file, JSON.stringify({ blocked: [], paused: [], localPorts: "28701" }));
+    await assert.rejects(startServer(tmp), /policy\.json cannot be read/);
+  } finally {
+    tmp.clean();
+  }
+});
+
+test("only sensible ports can be blocked", () =>
+  withServer(async (s) => {
+    const close = async (body: unknown) => (await s.api("/ports/close", body)).status;
+    for (const bad of [{}, { from: "28701" }, { from: 28705, to: 28701 }, { from: 1.5 }, { from: 22 }, { from: 28790, to: 28800 }]) {
+      assert.equal(await close(bad), 400, JSON.stringify(bad));
+    }
+    assert.equal(await close({ from: 28710, to: 28719 }), 200);
+    assert.equal(await close({ from: 28719, to: 28725 }), 409);
+    assert.equal((await s.api("/ports/open", { from: 28710 })).status, 404);
+    assert.equal((await s.api("/ports/open", { from: 28710, to: 28719 })).status, 200);
   }));
 
 test("tokens can be added, limited, replaced and revoked, keeping the rest of the file", () =>

@@ -110,7 +110,7 @@ function tunnelTable(tunnels, withDevice = true) {
   return h("div.scroll", null, h("table.stack", null,
     headRow(...["Address", "Status", withDevice && "Device", "Forwards to", "Connections", "Traffic"].filter(Boolean), ""),
     h("tbody", null, tunnels.map((t) => h("tr", { "data-key": t.key },
-      lead(address(t), h("div.sub", null, t.kind === "http" ? "Website" : "TCP port")),
+      lead(address(t), h("div.sub", null, t.kind === "http" ? "Website" : "TCP port", t.localOnly ? [" ", h("span.tag", null, "Local only")] : null)),
       h("td", { "data-label": "Status" }, h("div", null, tunnelStatus(t), t.online ? null : h("div.sub", null, "device offline"))),
       withDevice ? td("Device", h("a.name", { href: devicePath({ key: keyOf(t.token, t.device) }) }, t.device)) : null,
       td("Forwards to", h("span.mono", null, t.target)),
@@ -331,7 +331,52 @@ function devicePage(params) {
   };
 }
 
+const portText = (p) => (p.from === p.to ? `port ${p.from}` : `ports ${p.from}–${p.to}`);
+
+/** Ports only the server machine itself may use. The form outlives renders, so typing is not lost. */
+function portsCard() {
+  const input = h("input", { id: "f-port", placeholder: "20005 or 20010-20019", required: true, autocomplete: "off", spellcheck: "false" });
+  const error = h("p.error", { role: "alert" });
+  const submit = h("button.btn.primary", { type: "submit" }, icon("block"), "Block public access");
+  const form = h("form.ports", { "data-keep": true, "data-key": "ports-form", onsubmit: (e) => {
+    e.preventDefault();
+    busy(submit, async () => {
+      const [, from, to] = /^\s*(\d+)\s*(?:[-–]\s*(\d+)\s*)?$/.exec(input.value) ?? [];
+      const ports = { from: from && Number(from), to: Number(to ?? from) };
+      done(await api("ports/close", ports), `Public access to ${portText(ports)} is blocked`);
+      input.value = "";
+      await poll();
+    }, error);
+  } }, h("div.field", null, h("label", { for: "f-port" }, "Port or range"), h("div.row", null, input, submit)), error);
+
+  const open = (p) => confirm({
+    title: `Allow public access to ${portText(p)}?`,
+    text: "Anyone on the internet can connect again, if your firewall lets them through.",
+    yes: "Allow public access",
+    run: async () => { done(await api("ports/open", { from: p.from, to: p.to }), `Public access to ${portText(p)} is allowed`); poll(); },
+  });
+
+  return () => {
+    const { range, localOnly } = live.data.tcpPorts;
+    const users = (p) => live.data.tunnels.filter((t) => t.port >= p.from && t.port <= p.to);
+    return h("section.card.solid", { "data-key": "ports" },
+      h("header", null, h("h2", null, "Ports blocked from the internet")),
+      h("div.pad", null,
+        h("p.muted", null, `Only programs on the server itself, such as nginx, can connect to these TCP ports. Every other port from ${range[0]} to ${range[1]} stays public.`),
+        keep(form)),
+      localOnly.length ? h("div.scroll", null, h("table.stack", null, headRow("Port", "Used by", "Blocked since", ""),
+        h("tbody", null, localOnly.map((p) => h("tr", { "data-key": `${p.from}-${p.to}` },
+          lead(h("span.name.mono", null, p.from === p.to ? p.from : `${p.from}–${p.to}`)),
+          td("Used by", users(p).length
+            ? users(p).map((t) => h("div", null, t.device, h("span.muted", null, ` to ${t.target}`)))
+            : h("span.muted", null, "No tunnel right now")),
+          td("Blocked since", h("span.nowrap", null, when(p.at))),
+          acts(small("Remove", "trash", () => open(p), true))))))) : null);
+  };
+}
+
 function tunnelsPage() {
+  const ports = portsCard();
   return {
     name: "Tunnels",
     render() {
@@ -339,6 +384,8 @@ function tunnelsPage() {
       return [
         title("Tunnels", "Public addresses and where they lead."),
         h("section.card.solid", null, tunnels.length ? tunnelTable(tunnels) : empty("No tunnels open", "Tunnels appear here as soon as a device opens them.")),
+        // Missing when the UI was updated before the server.
+        live.data.tcpPorts ? ports() : null,
       ];
     },
   };

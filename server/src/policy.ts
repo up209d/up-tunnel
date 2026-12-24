@@ -18,12 +18,25 @@ export interface PausedTunnel {
   at: number;
 }
 
+/** TCP ports, first to last, that only programs on the server itself may connect to. */
+export interface LocalPorts {
+  from: number;
+  to: number;
+  at: number;
+}
+
 interface PolicyData {
   blocked: BlockedDevice[];
   paused: PausedTunnel[];
+  /** Missing from files written before this existed. */
+  localPorts?: LocalPorts[];
 }
 
-/** Which devices are refused and which tunnels are paused. Outlives restarts. */
+const validPorts = (list: unknown): boolean =>
+  list === undefined ||
+  (Array.isArray(list) && list.every((p) => Number.isInteger(p?.from) && Number.isInteger(p?.to)));
+
+/** Refused devices, paused tunnels and ports closed to the internet. Outlives restarts. */
 export class Policy {
   private constructor(private readonly file: DbFile<PolicyData>) {}
 
@@ -32,7 +45,7 @@ export class Policy {
       await store.loadCritical<PolicyData>(
         "policy.json",
         { blocked: [], paused: [] },
-        (d) => Array.isArray(d?.blocked) && Array.isArray(d?.paused),
+        (d) => Array.isArray(d?.blocked) && Array.isArray(d?.paused) && validPorts(d.localPorts),
       ),
     );
   }
@@ -49,6 +62,10 @@ export class Policy {
     return this.file.data.paused;
   }
 
+  get localPorts(): readonly LocalPorts[] {
+    return this.file.data.localPorts ?? [];
+  }
+
   get bytes(): number {
     return this.file.bytes;
   }
@@ -60,6 +77,10 @@ export class Policy {
 
   isPaused(key: string): boolean {
     return this.paused.some((p) => p.key === key);
+  }
+
+  isLocalOnly(port: number): boolean {
+    return this.localPorts.some((p) => port >= p.from && port <= p.to);
   }
 
   /** Each of these takes effect at once; false means it could not be saved to disk. */
@@ -81,6 +102,16 @@ export class Policy {
 
   resume(key: string): Promise<boolean> {
     this.file.data.paused = this.paused.filter((p) => p.key !== key);
+    return this.commit();
+  }
+
+  closePorts(from: number, to: number): Promise<boolean> {
+    this.file.data.localPorts = [...this.localPorts, { from, to, at: Date.now() }].sort((a, b) => a.from - b.from);
+    return this.commit();
+  }
+
+  openPorts(from: number, to: number): Promise<boolean> {
+    this.file.data.localPorts = this.localPorts.filter((p) => p.from !== from || p.to !== to);
     return this.commit();
   }
 

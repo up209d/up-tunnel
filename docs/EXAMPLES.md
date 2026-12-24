@@ -714,7 +714,7 @@ your own site can read the cookie. If you need real user accounts, put a login i
 ## 18. Find out why a device keeps dropping
 
 **Scenario.** `pi-garage` feels unreliable. You want to know whether the problem is its Wi-Fi, its
-power, or the server. You need the [web UI](UI.md) for this example and the next six.
+power, or the server. You need the [web UI](UI.md) for this example and the next seven.
 
 **In the web UI**
 
@@ -906,3 +906,39 @@ is full.
 **If it goes wrong.** If every visitor has the address `127.0.0.1`, nginx isn't passing on `X-Real-IP`;
 compare your configuration with `deploy/nginx/uptunnel.conf`. An SSH session or WebSocket appears only
 once it ends. If the list stays empty, check that the visitor log is on under **Settings**.
+
+## 25. Keep a TCP port private to the server
+
+**Scenario.** A device shares its database on port 20005. A program on the server, such as nginx, needs
+it, but nobody on the internet should reach it. You don't want to touch the firewall.
+
+**In the web UI**
+
+1. Open **Tunnels** and find **Ports blocked from the internet**.
+2. Type `20005` and press **Block public access**.
+
+**What to expect.** The tunnel gets the label **Local only**. On the server the port still works.
+
+**On the server**
+
+```bash
+nc -vz 127.0.0.1 20005
+```
+
+From any other computer the connection is reset. Outside connections that were open are cut at once.
+
+To use it from your own computer, go through SSH and connect to `localhost:20005`.
+
+**On your computer**
+
+```bash
+ssh -L 20005:127.0.0.1:20005 you@tunnel.example.com
+```
+
+**How it works.** The server looks at where each connection comes from, and passes on only those from
+its own machine. The device isn't told and needs no change. The list is saved, so it survives restarts.
+
+**If it goes wrong.** `nc -vz` from outside may still say the port is open, because the server accepts
+the connection before refusing it. Try to exchange data instead: nothing gets through. If nginx
+forwards a public address to the port, visitors still reach it that way. Protect that address in nginx.
+To make the port public again, press **Remove**.

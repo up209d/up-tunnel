@@ -20,7 +20,7 @@ async function main(): Promise<void> {
   configureHealthLog(cfg.healthLogFile, cfg.healthLogMaxLines);
   const state = await State.open(cfg.stateDir, cfg.stateMaxBytes);
 
-  const tcp = new TcpFrontend(cfg);
+  const tcp = new TcpFrontend(cfg, state.policy);
   const registry = new Registry(cfg, (tunnel) => tcp.bind(tunnel), state);
   const control = new ControlPlane(cfg, registry, state);
   const http = new HttpFrontend(cfg, registry);

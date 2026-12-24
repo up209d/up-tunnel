@@ -2,6 +2,8 @@ import { createServer } from "node:net";
 
 import type { Config } from "./config.js";
 import { logger } from "./log.js";
+import type { Policy } from "./policy.js";
+import { fromThisMachine } from "./stream.js";
 import type { Tunnel } from "./types.js";
 
 const log = logger("tcp");
@@ -14,7 +16,10 @@ const log = logger("tcp");
  * anything about sockets.
  */
 export class TcpFrontend {
-  constructor(private readonly cfg: Config) {}
+  constructor(
+    private readonly cfg: Config,
+    private readonly policy: Policy,
+  ) {}
 
   bind(tunnel: Tunnel): Promise<void> {
     const port = tunnel.publicPort!;
@@ -23,6 +28,14 @@ export class TcpFrontend {
       const server = createServer((socket) => {
         if (tunnel.agent.isClosed || tunnel.paused) {
           socket.destroy();
+          return;
+        }
+        // Checked for each connection, not by listening on another address: a change then
+        // applies at once and cannot leave the tunnel without its port.
+        if (this.policy.isLocalOnly(port) && !fromThisMachine(socket)) {
+          log.debug("outside connection refused, port is local only", { port, from: socket.remoteAddress });
+          socket.on("error", () => {});
+          socket.resetAndDestroy();
           return;
         }
         socket.pause();

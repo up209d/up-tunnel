@@ -152,9 +152,9 @@ export class Store {
       if (!valid(file.data)) throw new Error("unexpected contents");
     } catch (err) {
       throw new Error(
-        `${file.path} cannot be read (${(err as Error).message}). It lists blocked devices and ` +
-          `paused tunnels, so the server will not start without it. Fix the file, or delete it ` +
-          `to start with nothing blocked or paused.`,
+        `${file.path} cannot be read (${(err as Error).message}). It lists blocked devices, ` +
+          `paused tunnels and ports closed to the internet, so the server will not start without ` +
+          `it. Fix the file, or delete it to start with nothing blocked, paused or closed.`,
       );
     }
     return file;
