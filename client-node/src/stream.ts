@@ -1,6 +1,7 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { connect, type Socket } from "node:net";
 
-import { targetLabel, type TunnelSpec } from "./config.js";
+import { guardLabel, targetLabel, type RequiredPair, type TunnelSpec } from "./config.js";
 import { log } from "./log.js";
 import {
   FrameType,
@@ -12,6 +13,17 @@ import {
 
 const LOCAL_CONNECT_TIMEOUT_MS = 10_000;
 const MAX_HEAD_BUFFER = 32 * 1024;
+
+const UNAUTHORIZED_BODY = "Unauthorized\n";
+const UNAUTHORIZED = Buffer.from(
+  "HTTP/1.1 401 Unauthorized\r\n" +
+    'WWW-Authenticate: Header realm="uptunnel"\r\n' +
+    "Content-Type: text/plain\r\n" +
+    `Content-Length: ${UNAUTHORIZED_BODY.length}\r\n` +
+    "Cache-Control: no-store\r\n" +
+    "Connection: close\r\n\r\n" +
+    UNAUTHORIZED_BODY,
+);
 
 /** What a stream needs from the agent, kept narrow to avoid an import cycle. */
 export interface StreamPeer {
@@ -46,6 +58,12 @@ export class ClientStream {
   private headLen = 0;
   private headDone: boolean;
 
+  /**
+   * "checking" until the request head proves it carries the required header or cookie; nothing
+   * dials the local service before then. "rejected" discards the rest of the request.
+   */
+  private gate: "checking" | "open" | "rejected";
+
   constructor(
     readonly id: number,
     private readonly spec: TunnelSpec,
@@ -54,11 +72,50 @@ export class ClientStream {
   ) {
     this.sendCredit = window;
     this.headDone = !(spec.kind === "http" && spec.rewriteHost);
+    // Deliberately not limited to http: a guard on any other kind must block, not vanish.
+    this.gate = guardLabel(spec) ? "checking" : "open";
+  }
+
+  // ---- required header or cookie --------------------------------------------
+
+  private authorized(head: Buffer): boolean {
+    const { requireHeader, requireCookie } = this.spec;
+    return (
+      (requireHeader !== undefined && hasRequiredHeader(head, requireHeader)) ||
+      (requireCookie !== undefined && hasRequiredCookie(head, requireCookie))
+    );
+  }
+
+  private checkGate(ended: boolean): void {
+    const head = this.queued.length === 1 ? this.queued[0]! : Buffer.concat(this.queued);
+    const complete = head.indexOf("\r\n\r\n") !== -1;
+    if (!complete && !ended && head.length < MAX_HEAD_BUFFER) return;
+
+    if (complete && this.authorized(head)) {
+      this.gate = "open";
+      this.dial();
+      return;
+    }
+
+    this.gate = "rejected";
+    log.warn(`stream ${this.id}: rejected, missing or wrong ${guardLabel(this.spec)}`);
+    this.queued = [];
+    this.recvUnacked += head.length;
+    this.flushAck();
+    this.peer.send(encodeStreamData(this.id, UNAUTHORIZED));
+    // EOF rather than RESET, which could destroy the socket before the 401 is flushed.
+    // The stream then ends when the visitor's side closes.
+    this.sentEof = true;
+    this.peer.send(encodeStreamOnly(FrameType.StreamEof, this.id));
   }
 
   // ---- establishing the local connection ------------------------------------
 
   open(): void {
+    if (this.gate === "open") this.dial();
+  }
+
+  private dial(): void {
     const socket = connect({ host: this.spec.targetHost, port: this.spec.targetPort });
     socket.setNoDelay(true);
 
@@ -140,8 +197,14 @@ export class ClientStream {
 
   onData(payload: Buffer): void {
     if (this.finished || this.receivedEof) return;
+    if (this.gate === "rejected") {
+      this.recvUnacked += payload.length;
+      this.flushAck();
+      return;
+    }
     if (!this.connected) {
       this.queued.push(payload);
+      if (this.gate === "checking") this.checkGate(false);
       return;
     }
     this.writeLocal(payload);
@@ -176,6 +239,11 @@ export class ClientStream {
 
   onEof(): void {
     if (this.finished || this.receivedEof) return;
+    if (this.gate === "checking") this.checkGate(true);
+    if (this.gate === "rejected") {
+      this.finish();
+      return;
+    }
     if (!this.connected) {
       this.queuedEof = true;
       return;
@@ -238,6 +306,49 @@ export class ClientStream {
     this.finished = true;
     this.peer.onStreamFinished(this.id);
   }
+}
+
+/** True when the head carries the header. Names match in any case, values exactly. */
+export function hasRequiredHeader(request: Buffer, required: RequiredPair): boolean {
+  return headerValues(request, required.name).some((v) => secretsEqual(v, required.value));
+}
+
+/** The same for one cookie among those in the Cookie header. */
+export function hasRequiredCookie(request: Buffer, required: RequiredPair): boolean {
+  return headerValues(request, "cookie")
+    .flatMap((v) => v.split(";"))
+    .some((pair) => {
+      const eq = pair.indexOf("=");
+      if (eq === -1 || trimBlanks(pair.slice(0, eq)).toLowerCase() !== required.name.toLowerCase()) {
+        return false;
+      }
+      return secretsEqual(trimBlanks(pair.slice(eq + 1)), required.value);
+    });
+}
+
+/** Values of every header called `name`, in any case. Never looks past the head. */
+function headerValues(request: Buffer, name: string): string[] {
+  const end = request.indexOf("\r\n\r\n");
+  if (end === -1) return [];
+  const wanted = name.toLowerCase();
+  const values: string[] = [];
+  for (const line of request.subarray(0, end).toString("latin1").split("\r\n").slice(1)) {
+    const colon = line.indexOf(":");
+    if (colon !== -1 && line.slice(0, colon).toLowerCase() === wanted) {
+      values.push(trimBlanks(line.slice(colon + 1)));
+    }
+  }
+  return values;
+}
+
+function trimBlanks(s: string): string {
+  return s.replace(/^[ \t]+|[ \t]+$/g, "");
+}
+
+/** Constant-time comparison over digests, so neither content nor length leaks. */
+function secretsEqual(a: string, b: string): boolean {
+  const digest = (s: string) => createHash("sha256").update(s, "latin1").digest();
+  return timingSafeEqual(digest(a), digest(b));
 }
 
 /** Replaces the first Host header value; leaves the rest of the head untouched. */

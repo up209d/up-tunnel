@@ -15,16 +15,19 @@
  */
 
 export { Agent, AuthError, CLIENT_ID } from "./agent.js";
-export { ClientStream, rewriteHostHeader } from "./stream.js";
+export { ClientStream, hasRequiredCookie, hasRequiredHeader, rewriteHostHeader } from "./stream.js";
 export {
   ConfigError,
   defaultName,
   findDefaultConfig,
   loadConfigFile,
+  parseRequiredCookie,
+  parseRequiredHeader,
   parseTarget,
   specsFromConfig,
   targetLabel,
   type AgentConfig,
+  type RequiredPair,
   type TunnelKind,
   type TunnelSpec,
 } from "./config.js";

@@ -9,6 +9,8 @@ import {
   defaultName,
   findDefaultConfig,
   loadConfigFile,
+  parseRequiredCookie,
+  parseRequiredHeader,
   parseTarget,
   pingFromEnv,
   specsFromConfig,
@@ -25,6 +27,7 @@ const USAGE = `uptunnel ${VERSION} — expose a local HTTP or TCP service throug
 
 Usage
   uptunnel http <port|host:port> --subdomain <name> [--rewrite-host]
+                [--require-header <h>] [--require-cookie <c>]
   uptunnel tcp  <port|host:port> [--subdomain <name>] [--remote-port <n>]
   uptunnel [--config up.yaml]        run every tunnel declared in the config file
 
@@ -37,6 +40,10 @@ Options
                         tcp (reached at <s>.tun.<your-domain>:<port>)
       --remote-port <n> preferred public port for tcp; the server picks one if omitted
       --rewrite-host    rewrite Host to the local target (Vite, webpack, Angular)
+      --require-header <h>  http only: answer 401 unless the request carries this header,
+                        e.g. "x-tunnel-key: my-secret"
+      --require-cookie <c>  the same with a cookie, for browsers, e.g. "tunnel_key=my-secret";
+                        with both options, either one is enough
       --insecure        skip TLS verification (self-signed certificates only)
   -v, --verbose         debug logging
       --version         print the version
@@ -67,6 +74,8 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         subdomain: { type: "string" },
         "remote-port": { type: "string" },
         "rewrite-host": { type: "boolean", default: false },
+        "require-header": { type: "string" },
+        "require-cookie": { type: "string" },
         insecure: { type: "boolean", default: false },
         verbose: { type: "boolean", short: "v", default: false },
         version: { type: "boolean", default: false },
@@ -131,6 +140,8 @@ type Options = {
   subdomain?: string | undefined;
   "remote-port"?: string | undefined;
   "rewrite-host": boolean;
+  "require-header"?: string | undefined;
+  "require-cookie"?: string | undefined;
   insecure: boolean;
 };
 
@@ -138,6 +149,15 @@ async function resolveConfig(opts: Options, positionals: string[]): Promise<Agen
   const command = positionals[0];
   if (command !== undefined && command !== "http" && command !== "tcp") {
     throw new ConfigError(`unknown command ${JSON.stringify(command)} — expected http or tcp`);
+  }
+
+  for (const flag of ["require-header", "require-cookie"] as const) {
+    if (opts[flag] !== undefined && command !== "http") {
+      throw new ConfigError(
+        `--${flag} only works with \`uptunnel http\`; in a config file, ` +
+          `set ${flag.replace("-", "_")} on the tunnel`,
+      );
+    }
   }
 
   let raw: Record<string, unknown> = {};
@@ -176,6 +196,12 @@ async function resolveConfig(opts: Options, positionals: string[]): Promise<Agen
         rewriteHost: opts["rewrite-host"],
       },
     ];
+    if (opts["require-header"] !== undefined) {
+      tunnels[0]!.requireHeader = parseRequiredHeader(opts["require-header"]);
+    }
+    if (opts["require-cookie"] !== undefined) {
+      tunnels[0]!.requireCookie = parseRequiredCookie(opts["require-cookie"]);
+    }
   } else if (command === "tcp") {
     const [targetHost, targetPort] = parseTarget(requireTarget(positionals));
     const spec: TunnelSpec = { name: `tcp-${targetPort}`, kind: "tcp", targetHost, targetPort };

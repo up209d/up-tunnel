@@ -5,7 +5,7 @@ import { WebSocket } from "ws";
 import {
   DEFAULT_PING_INTERVAL_MS,
   DEFAULT_PING_TIMEOUT_MS,
-  targetLabel,
+  guardLabel, targetLabel,
   type AgentConfig,
   type TunnelSpec,
 } from "./config.js";
@@ -443,7 +443,9 @@ export class Agent implements StreamPeer {
 
     const where = body.publicUrl ?? `${body.publicHost ?? "?"}:${body.publicPort ?? "?"}`;
     const name = (spec?.name ?? "?").padEnd(10);
-    log.info(`${name} ${where}  ->  ${spec ? targetLabel(spec) : "?"}`);
+    const needs = spec ? guardLabel(spec) : null;
+    const guard = needs ? `  (requires ${needs})` : "";
+    log.info(`${name} ${where}  ->  ${spec ? targetLabel(spec) : "?"}${guard}`);
   }
 
   private onError(body: Record<string, unknown>): void {

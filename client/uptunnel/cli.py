@@ -16,6 +16,8 @@ from .client import (
     PING_TIMEOUT,
     TunnelSpec,
     VERSION,
+    parse_required_cookie,
+    parse_required_header,
 )
 from .healthlog import configure_from_env as configure_health_log
 
@@ -48,6 +50,13 @@ def _parse_target(value: str, default_host: str = "127.0.0.1"):
         raise ValueError("target %r must include a port" % text)
     host, _, port = text.rpartition(":")
     return host or default_host, int(port)
+
+
+def _required(parse, text) -> tuple:
+    try:
+        return parse(text)
+    except ValueError as exc:
+        raise SystemExit(str(exc))
 
 
 def _load_config_file(path: str) -> dict:
@@ -99,6 +108,18 @@ def _specs_from_config(raw: dict) -> list:
         )
         if kind == "http" and not spec.subdomain:
             raise SystemExit("tunnels[%d] (%s) needs a subdomain" % (i, name))
+        # Tested by presence, so an empty value is an error rather than an open tunnel. Both
+        # spellings, because the Node client accepts both from the same file.
+        for attr, camel, parse in (
+            ("require_header", "requireHeader", parse_required_header),
+            ("require_cookie", "requireCookie", parse_required_cookie),
+        ):
+            if attr in entry or camel in entry:
+                if kind != "http":
+                    raise SystemExit(
+                        "tunnels[%d] (%s): %s only works with kind http" % (i, name, attr)
+                    )
+                setattr(spec, attr, _required(parse, entry.get(attr, entry.get(camel))))
         specs.append(spec)
     return specs
 
@@ -146,6 +167,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="rewrite the Host header to the local target (needed by Vite, webpack, …)",
     )
 
+    http.add_argument(
+        "--require-header",
+        metavar="'NAME: VALUE'",
+        help="answer 401 unless the request carries this header, e.g. 'x-tunnel-key: my-secret'",
+    )
+    http.add_argument(
+        "--require-cookie",
+        metavar="'NAME=VALUE'",
+        help="the same with a cookie, for browsers, e.g. 'tunnel_key=my-secret'; "
+        "with both options, either one is enough",
+    )
+
     tcp = sub.add_parser("tcp", help="expose a local TCP service on a public port")
     tcp.add_argument("target", help="local port or host:port")
     tcp.add_argument(
@@ -189,6 +222,10 @@ def resolve(args) -> AgentConfig:
                 rewrite_host=args.rewrite_host,
             )
         ]
+        if args.require_header is not None:
+            specs[0].require_header = _required(parse_required_header, args.require_header)
+        if args.require_cookie is not None:
+            specs[0].require_cookie = _required(parse_required_cookie, args.require_cookie)
     elif args.command == "tcp":
         host, port = _parse_target(args.target)
         specs = [

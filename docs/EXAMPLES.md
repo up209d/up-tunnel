@@ -544,3 +544,165 @@ curl -s localhost:8082/status | jq '.tunnels[] | {public, target, agent, openCon
 | The tunnel isn't listed | The agent: is it running, and did it print an error? |
 | It's listed, but you can't connect at all | DNS, or the server's firewall for that port |
 | It's listed, but connections close straight away | The local service: is it running at `target`? |
+
+## 16. Only let through requests that carry a secret header
+
+**Scenario.** Your API runs on port 3000 of your laptop. Only your own scripts should reach it, and
+anything else should be stopped before it gets to the API.
+
+Make a secret first:
+
+**On your laptop**
+
+```bash
+openssl rand -hex 24
+```
+
+**On your laptop · up.yaml**
+
+```yaml
+server: wss://tunnel.example.com/control
+token: the-secret-for-this-device
+
+tunnels:
+  - name: api
+    kind: http
+    subdomain: api-dev
+    target: 3000
+    require_header: "x-tunnel-key: PASTE_THE_SECRET"
+```
+
+Keep the quotes; YAML needs them because of the colon. Then run `uptunnel`. For a quick test you can
+skip the file, but the secret then shows in your shell history and process list:
+
+**On your laptop**
+
+```bash
+uptunnel http 3000 --subdomain api-dev --require-header "x-tunnel-key: PASTE_THE_SECRET"
+```
+
+**What to expect.** The agent confirms the rule when the tunnel opens:
+
+```text
+10:40:25 INFO  api        https://api-dev.tun.example.com  ->  127.0.0.1:3000  (requires x-tunnel-key header)
+```
+
+**From anywhere**
+
+```bash
+curl -i https://api-dev.tun.example.com/
+curl -i https://api-dev.tun.example.com/ -H "x-tunnel-key: PASTE_THE_SECRET"
+```
+
+The first gets `401 Unauthorized`, and the agent prints the line below. The second gets your API's
+normal reply.
+
+```text
+10:40:27 WARN  stream 1: rejected, missing or wrong x-tunnel-key header
+```
+
+**How it works.**
+
+1. The request arrives through the server as usual. The server and nginx don't know about the rule.
+2. The agent on your laptop reads the request's headers before it opens any connection to your API.
+3. If the header is there and the value matches exactly, the whole request goes through unchanged, so
+   your API sees the header too. Upper and lower case matter in the value but not in the name: the
+   agent shows names in lowercase, and `X-Tunnel-Key` works just as well.
+4. If not, the agent answers 401 itself. Your API never sees the request.
+
+This is a separate layer from anything you set up in nginx.
+
+**If it goes wrong.**
+
+| You see | Meaning |
+|---|---|
+| No `(requires ...)` in the agent's output | The rule isn't active and **the tunnel is open**. The agent is an older version, or the setting's name is misspelled |
+| 401 although you send the header | The value differs, or something on the way removed the header |
+| `the required header must look like "Name: value"` | The name, colon or value is missing |
+| A YAML error such as `Nested mappings are not allowed` | The `require_header` value has no quotes around it |
+| The agent refuses a name with an underscore | nginx drops such headers by default. Use dashes: `x-tunnel-key` |
+| Calls from a web page on another address fail, but `curl` works | The browser first sends an `OPTIONS` check without your header, which gets a 401 |
+
+**When not to use it.**
+
+- **Websites people open in a browser.** Browsers can't add a custom header to a page visit or a
+  WebSocket. Use a cookie instead: see example 17.
+- **Webhooks**, unless the provider lets you add a header. Check the provider's signature in your app
+  instead.
+- **SSH, databases and other `tcp` tunnels.** They have no HTTP headers, so the agent refuses to start
+  with this setting. A `tcp` tunnel to the same port would also bypass the check.
+
+## 17. Only let through browsers that have a secret cookie
+
+**Scenario.** You're sharing an unfinished website from your laptop. You and one colleague should be
+able to open it in a browser, and nobody else.
+
+**On your laptop · up.yaml**
+
+```yaml
+server: wss://tunnel.example.com/control
+token: the-secret-for-this-device
+
+tunnels:
+  - name: preview
+    kind: http
+    subdomain: preview
+    target: 3000
+    require_cookie: "tunnel_key=PASTE_THE_SECRET"
+```
+
+Make the secret with `openssl rand -hex 24`, then run `uptunnel`.
+
+**What to expect.**
+
+```text
+10:40:25 INFO  preview    https://preview.tun.example.com  ->  127.0.0.1:3000  (requires tunnel_key cookie)
+```
+
+Opening `https://preview.tun.example.com` now shows only the word "Unauthorized". Each person has to
+add the cookie once per browser. On that "Unauthorized" page, open the developer tools (F12), go to
+the Console, and run:
+
+**In the browser console**
+
+```js
+document.cookie = "tunnel_key=PASTE_THE_SECRET; path=/; max-age=2592000; secure; samesite=lax"; location.reload()
+```
+
+The page reloads and the site appears. It keeps working in that browser for up to 30 days (`max-age`
+is in seconds); Safari may drop it after 7. Chrome may ask you to type `allow pasting` first.
+
+To test without a browser:
+
+**From anywhere**
+
+```bash
+curl -i https://preview.tun.example.com/ -b "tunnel_key=PASTE_THE_SECRET"
+```
+
+**How it works.** The browser stores the cookie for `preview.tun.example.com` and sends it with every
+request to that address, including images, scripts and WebSockets. The agent checks it on your laptop,
+exactly as in example 16, and passes the request on unchanged.
+
+**To let in both browsers and scripts**, set both on the same tunnel. A request needs only **one** of
+them:
+
+```yaml
+    require_header: "x-tunnel-key: SECRET_FOR_SCRIPTS"
+    require_cookie: "tunnel_key=SECRET_FOR_BROWSERS"
+```
+
+```text
+10:40:25 INFO  preview    https://preview.tun.example.com  ->  127.0.0.1:3000  (requires x-tunnel-key header or tunnel_key cookie)
+```
+
+**If it goes wrong.**
+
+| You see | Meaning |
+|---|---|
+| Still "Unauthorized" after adding the cookie | The value differs, or you ran the command on a different address. Check it under Application, Cookies in the developer tools |
+| It worked, then stopped | The cookie expired or was cleared, or you changed the secret. Add it again |
+| Works in one browser only | Each browser and private window keeps its own cookies |
+
+**Good to know.** Everyone shares one secret, so to remove one person you change it for all. Scripts on
+your own site can read the cookie. If you need real user accounts, put a login in the app itself.

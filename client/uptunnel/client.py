@@ -1,6 +1,7 @@
 """uptunnel agent: keeps one WebSocket to the server and relays tunnelled connections."""
 
 import asyncio
+import hmac
 import logging
 import random
 import re
@@ -70,6 +71,90 @@ def _primary_lan_ip():
             s.close()
 
 
+_UNAUTHORIZED = (
+    b"HTTP/1.1 401 Unauthorized\r\n"
+    b'WWW-Authenticate: Header realm="uptunnel"\r\n'
+    b"Content-Type: text/plain\r\n"
+    b"Content-Length: 13\r\n"
+    b"Cache-Control: no-store\r\n"
+    b"Connection: close\r\n\r\n"
+    b"Unauthorized\n"
+)
+
+
+def parse_required_header(text) -> tuple:
+    """Parses `Name: value` into (lowercase name, value).
+
+    Raises on anything doubtful: a rule that is silently dropped or can never match is
+    worse than an agent that refuses to start.
+    """
+    name, _, value = text.partition(":") if isinstance(text, str) else ("", "", "")
+    name, value = name.strip().lower(), value.strip()
+    # The message leaves the input out, since it holds a secret.
+    if not name or not value:
+        raise ValueError('the required header must look like "Name: value"')
+    # Underscores are legal in HTTP, but nginx drops such headers by default.
+    if not re.fullmatch(r"[A-Za-z0-9-]+", name):
+        raise ValueError(
+            "required header name %r may only contain letters, digits and dashes" % name
+        )
+    if not re.fullmatch(r"[\x20-\x7e]+", value):
+        raise ValueError("the value of required header %s must be printable ASCII" % name)
+    return name, value
+
+
+def parse_required_cookie(text) -> tuple:
+    """Parses `name=value`, with the same strictness as parse_required_header."""
+    name, _, value = text.partition("=") if isinstance(text, str) else ("", "", "")
+    name, value = name.strip().lower(), value.strip()
+    if not name or not value:
+        raise ValueError('the required cookie must look like "name=value"')
+    if not re.fullmatch(r"[a-z0-9_-]+", name):
+        raise ValueError(
+            "required cookie name %r may only contain letters, digits, dashes and underscores"
+            % name
+        )
+    # Anything else can't be stored in a cookie as is, so it would never match.
+    if not re.fullmatch(r"[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]+", value):
+        raise ValueError(
+            "the value of required cookie %s can't contain spaces, quotes, commas, "
+            "semicolons or backslashes" % name
+        )
+    return name, value
+
+
+def _header_values(request: bytes, name: str) -> list:
+    """Values of every header called `name`, in any case. Never looks past the head."""
+    head, end, _ = request.partition(b"\r\n\r\n")
+    if not end:
+        return []
+    wanted = name.lower().encode("ascii")
+    values = []
+    for line in head.split(b"\r\n")[1:]:
+        key, colon, value = line.partition(b":")
+        if colon and key.lower() == wanted:
+            values.append(value.strip(b" \t"))
+    return values
+
+
+def _has_required_header(request: bytes, required: tuple) -> bool:
+    """True when the head carries the header. Names match in any case, values exactly."""
+    secret = required[1].encode("ascii")
+    return any(hmac.compare_digest(v, secret) for v in _header_values(request, required[0]))
+
+
+def _has_required_cookie(request: bytes, required: tuple) -> bool:
+    """The same for one cookie among those in the Cookie header."""
+    name, secret = required[0].lower().encode("ascii"), required[1].encode("ascii")
+    for header in _header_values(request, "cookie"):
+        for pair in header.split(b";"):
+            key, eq, value = pair.partition(b"=")
+            if eq and key.strip(b" \t").lower() == name:
+                if hmac.compare_digest(value.strip(b" \t"), secret):
+                    return True
+    return False
+
+
 def _rewrite_host_header(head: bytes, target: str) -> bytes:
     """Replaces the first Host header value, leaving the rest of the head byte-identical.
 
@@ -95,6 +180,22 @@ class TunnelSpec:
     # Rewrite the Host header on the way to the local service. Dev servers such as Vite
     # and webpack reject requests whose Host they don't recognise.
     rewrite_host: bool = False
+    # (name, value). Requests without this exact header get a 401 from the agent and never
+    # reach the local service. http only.
+    require_header: tuple = None
+    # The same check for browsers, which can send a cookie but not a custom header. With both
+    # set, either one lets a request in.
+    require_cookie: tuple = None
+
+    @property
+    def guard(self) -> str:
+        """What the tunnel demands of each request, for logs. Empty when open to everyone."""
+        parts = []
+        if self.require_header:
+            parts.append("%s header" % self.require_header[0])
+        if self.require_cookie:
+            parts.append("%s cookie" % self.require_cookie[0])
+        return " or ".join(parts)
 
     @property
     def target(self) -> str:
@@ -134,10 +235,16 @@ class Stream:
         self.writer = None
         self.tasks: list = []
         self.finished = False
+        self._preread: list = []  # taken off the inbox by the guard check, not yet written
         self._head_buf = b""
         self._head_done = not (spec.kind == "http" and spec.rewrite_host)
 
     async def run(self) -> None:
+        # Nothing dials the local service until the header check passes. Deliberately not
+        # limited to http: a guard on any other kind must block, not vanish.
+        if self.spec.guard and not await self._check_guard():
+            self.finish()
+            return
         try:
             self.reader, self.writer = await asyncio.wait_for(
                 asyncio.open_connection(self.spec.target_host, self.spec.target_port),
@@ -169,6 +276,42 @@ class Stream:
         finally:
             self.finish()
 
+    # ---- required header or cookie ------------------------------------------
+
+    def _authorized(self, head: bytes) -> bool:
+        header, cookie = self.spec.require_header, self.spec.require_cookie
+        return bool(
+            (header and _has_required_header(head, header))
+            or (cookie and _has_required_cookie(head, cookie))
+        )
+
+    async def _check_guard(self) -> bool:
+        head = b""
+        ended = False
+        while not ended and b"\r\n\r\n" not in head and len(head) < MAX_HEAD_BUFFER:
+            item = await self.inbox.get()
+            self._preread.append(item)
+            ended = item is None
+            head += item or b""
+        if self.finished:
+            return False
+        if self._authorized(head):
+            return True
+
+        log.warning("stream %d: rejected, missing or wrong %s", self.id, self.spec.guard)
+        if head:
+            self.agent.send(p.stream_ack(self.id, len(head)))
+        self.agent.send(p.stream_data(self.id, _UNAUTHORIZED))
+        # EOF rather than RESET, which could destroy the socket before the 401 is flushed.
+        # The stream then ends when the visitor's side closes; until then, discard.
+        self.agent.send(p.stream_only(p.STREAM_EOF, self.id))
+        while not ended:
+            item = await self.inbox.get()
+            ended = item is None
+            if item and not self.finished:
+                self.agent.send(p.stream_ack(self.id, len(item)))
+        return False
+
     # ---- server -> local ----------------------------------------------------
 
     def feed(self, payload: bytes) -> None:
@@ -179,7 +322,7 @@ class Stream:
 
     async def _to_local(self) -> None:
         while True:
-            item = await self.inbox.get()
+            item = self._preread.pop(0) if self._preread else await self.inbox.get()
             if item is None:
                 # Anything still held back for a Host rewrite has to go out before we
                 # half-close, or the local service waits forever for a request head.
@@ -248,6 +391,7 @@ class Stream:
         if self.finished:
             return
         self.finished = True
+        self.inbox.put_nowait(None)  # wakes a guard check that is still waiting
         for task in self.tasks:
             task.cancel()
         if self.writer is not None:
@@ -451,7 +595,14 @@ class Agent:
                 body.get("publicHost", "?"),
                 body.get("publicPort", "?"),
             )
-            log.info("%-10s %s  ->  %s", spec.name if spec else "?", where, spec.target if spec else "?")
+            guard = "  (requires %s)" % spec.guard if spec and spec.guard else ""
+            log.info(
+                "%-10s %s  ->  %s%s",
+                spec.name if spec else "?",
+                where,
+                spec.target if spec else "?",
+                guard,
+            )
         elif frame_type == p.ERROR:
             req_id = str(body.get("reqId", ""))
             spec = self._pending.pop(req_id, None)

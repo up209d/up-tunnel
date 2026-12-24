@@ -11,6 +11,10 @@ tunnels:
     subdomain: mac      # served at https://mac.tun.example.com
     target: 3000        # local port, or host:port
     rewrite_host: true  # Vite/webpack reject an unfamiliar Host header
+    # Answer 401 unless a request carries this header. http only; keep the quotes.
+    # require_header: "x-tunnel-key: a-long-random-secret"
+    # The same for browsers. With both set, either one is enough.
+    # require_cookie: "tunnel_key=another-long-random-secret"
 
   - name: ssh
     kind: tcp

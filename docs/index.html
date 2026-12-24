@@ -1092,7 +1092,7 @@ uptunnel http 3000 --subdomain test</code></pre>
       <h3>Command reference</h3>
       <div class="cmd" data-where="device">
         <div class="cmd-head"><span class="loc">on your device</span><button class="copy">Copy</button></div>
-<pre><code>uptunnel http &lt;port|host:port&gt; --subdomain &lt;name&gt; [--rewrite-host]
+<pre><code>uptunnel http &lt;port|host:port&gt; --subdomain &lt;name&gt; [--rewrite-host] [--require-header &lt;h&gt;] [--require-cookie &lt;c&gt;]
 uptunnel tcp  &lt;port|host:port&gt; [--subdomain &lt;name&gt;] [--remote-port &lt;n&gt;]
 uptunnel [--config up.yaml]      <span class="c"># run every tunnel in the config</span></code></pre>
       </div>
@@ -1106,6 +1106,8 @@ uptunnel [--config up.yaml]      <span class="c"># run every tunnel in the confi
             <tr><td><code>--subdomain</code></td><td>Becomes <code>NAME.tun.example.com</code>. Required for <code>http</code>; optional for <code>tcp</code>, which is then reached at <code>NAME.tun.example.com:PORT</code> instead of <code>tunnel.example.com:PORT</code>.</td></tr>
             <tr><td><code>--remote-port</code></td><td>Preferred public port for <code>tcp</code>. The server picks one if omitted.</td></tr>
             <tr><td><code>--rewrite-host</code></td><td>Rewrite <code>Host</code> to the local target. Vite, webpack and Angular need this.</td></tr>
+            <tr><td><code>--require-header</code></td><td><code>http</code> only: the agent answers 401 unless the request carries this exact <code>"NAME: VALUE"</code> header. <code>require_header</code> in a config file.</td></tr>
+            <tr><td><code>--require-cookie</code></td><td>The same check with a <code>"NAME=VALUE"</code> cookie, for browsers. With both set, either one is enough. <code>require_cookie</code> in a config file.</td></tr>
             <tr><td><code>--insecure</code></td><td>Skip TLS verification. Self-signed certs only.</td></tr>
             <tr><td><code>-v</code></td><td>Debug logging. <code>-vv</code> on the Python agent adds raw WebSocket frames.</td></tr>
           </tbody>
@@ -1275,6 +1277,24 @@ journalctl -u uptunnel-agent -f</code></pre>
 <pre><code>uptunnel http 4000 --subdomain hooks
 <span class="c"># https://hooks.tun.example.com/webhook</span></code></pre>
           </div>
+        </div>
+
+        <div class="recipe">
+          <h3>Require a secret header or cookie</h3>
+          <p>The agent checks it on your device and answers everything else with a 401, so those
+          requests never reach your service. Use a header for scripts and APIs, and a cookie for
+          browsers. Works on <code>http</code> tunnels only.</p>
+          <div class="cmd" data-where="device">
+            <div class="cmd-head"><span class="loc">device</span><button class="copy">Copy</button></div>
+<pre><code>uptunnel http 3000 --subdomain api-dev \
+    --require-header "x-tunnel-key: my-secret"
+
+uptunnel http 3000 --subdomain preview \
+    --require-cookie "tunnel_key=my-secret"</code></pre>
+          </div>
+          <p>In a config file, use <code>require_header</code> and <code>require_cookie</code>. If
+          a tunnel has both, a request needs only one. <a href="#examples">Worked examples 16 and
+          17</a> have the details, including how to add the cookie to a browser.</p>
         </div>
 
         <div class="recipe">
@@ -1844,6 +1864,143 @@ installed as a service. See "Run it as a service" in <a href="#client">Install a
 <tr><td>It's listed, but connections close straight away</td><td>The local service: is it running at <code>target</code>?</td></tr>
 </tbody></table></div>
 </details>
+
+<details>
+<summary>16. Only let through requests that carry a secret header</summary>
+<p><strong>Scenario.</strong> Your API runs on port 3000 of your laptop. Only your own scripts should reach it, and
+anything else should be stopped before it gets to the API.</p>
+<p>Make a secret first:</p>
+<div class="cmd" data-where="device">
+<div class="cmd-head"><span class="loc">on your laptop</span><button class="copy">Copy</button></div>
+<pre><code>openssl rand -hex 24</code></pre>
+</div>
+<div class="cmd" data-where="device">
+<div class="cmd-head"><span class="loc">on your laptop · up.yaml</span><button class="copy">Copy</button></div>
+<pre><code>server: wss://tunnel.example.com/control
+token: the-secret-for-this-device
+
+tunnels:
+  - name: api
+    kind: http
+    subdomain: api-dev
+    target: 3000
+    require_header: "x-tunnel-key: PASTE_THE_SECRET"</code></pre>
+</div>
+<p>Keep the quotes; YAML needs them because of the colon. Then run <code>uptunnel</code>. For a quick test you can
+skip the file, but the secret then shows in your shell history and process list:</p>
+<div class="cmd" data-where="device">
+<div class="cmd-head"><span class="loc">on your laptop</span><button class="copy">Copy</button></div>
+<pre><code>uptunnel http 3000 --subdomain api-dev --require-header "x-tunnel-key: PASTE_THE_SECRET"</code></pre>
+</div>
+<p><strong>What to expect.</strong> The agent confirms the rule when the tunnel opens:</p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">what you see</span><button class="copy">Copy</button></div>
+<pre><code>10:40:25 INFO  api        https://api-dev.tun.example.com  -&gt;  127.0.0.1:3000  (requires x-tunnel-key header)</code></pre>
+</div>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">from anywhere</span><button class="copy">Copy</button></div>
+<pre><code>curl -i https://api-dev.tun.example.com/
+curl -i https://api-dev.tun.example.com/ -H "x-tunnel-key: PASTE_THE_SECRET"</code></pre>
+</div>
+<p>The first gets <code>401 Unauthorized</code>, and the agent prints the line below. The second gets your API's
+normal reply.</p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">what you see</span><button class="copy">Copy</button></div>
+<pre><code>10:40:27 WARN  stream 1: rejected, missing or wrong x-tunnel-key header</code></pre>
+</div>
+<p><strong>How it works.</strong></p>
+<ol>
+<li>The request arrives through the server as usual. The server and nginx don't know about the rule.</li>
+<li>The agent on your laptop reads the request's headers before it opens any connection to your API.</li>
+<li>If the header is there and the value matches exactly, the whole request goes through unchanged, so
+your API sees the header too. Upper and lower case matter in the value but not in the name: the
+agent shows names in lowercase, and <code>X-Tunnel-Key</code> works just as well.</li>
+<li>If not, the agent answers 401 itself. Your API never sees the request.</li>
+</ol>
+<p>This is a separate layer from anything you set up in nginx.</p>
+<p><strong>If it goes wrong.</strong></p>
+<div class="tw"><table>
+<thead><tr><th>You see</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td>No <code>(requires ...)</code> in the agent's output</td><td>The rule isn't active and <strong>the tunnel is open</strong>. The agent is an older version, or the setting's name is misspelled</td></tr>
+<tr><td>401 although you send the header</td><td>The value differs, or something on the way removed the header</td></tr>
+<tr><td><code>the required header must look like "Name: value"</code></td><td>The name, colon or value is missing</td></tr>
+<tr><td>A YAML error such as <code>Nested mappings are not allowed</code></td><td>The <code>require_header</code> value has no quotes around it</td></tr>
+<tr><td>The agent refuses a name with an underscore</td><td>nginx drops such headers by default. Use dashes: <code>x-tunnel-key</code></td></tr>
+<tr><td>Calls from a web page on another address fail, but <code>curl</code> works</td><td>The browser first sends an <code>OPTIONS</code> check without your header, which gets a 401</td></tr>
+</tbody></table></div>
+<p><strong>When not to use it.</strong></p>
+<ul>
+<li><strong>Websites people open in a browser.</strong> Browsers can't add a custom header to a page visit or a
+WebSocket. Use a cookie instead: see example 17.</li>
+<li><strong>Webhooks</strong>, unless the provider lets you add a header. Check the provider's signature in your app
+instead.</li>
+<li><strong>SSH, databases and other <code>tcp</code> tunnels.</strong> They have no HTTP headers, so the agent refuses to start
+with this setting. A <code>tcp</code> tunnel to the same port would also bypass the check.</li>
+</ul>
+</details>
+
+<details>
+<summary>17. Only let through browsers that have a secret cookie</summary>
+<p><strong>Scenario.</strong> You're sharing an unfinished website from your laptop. You and one colleague should be
+able to open it in a browser, and nobody else.</p>
+<div class="cmd" data-where="device">
+<div class="cmd-head"><span class="loc">on your laptop · up.yaml</span><button class="copy">Copy</button></div>
+<pre><code>server: wss://tunnel.example.com/control
+token: the-secret-for-this-device
+
+tunnels:
+  - name: preview
+    kind: http
+    subdomain: preview
+    target: 3000
+    require_cookie: "tunnel_key=PASTE_THE_SECRET"</code></pre>
+</div>
+<p>Make the secret with <code>openssl rand -hex 24</code>, then run <code>uptunnel</code>.</p>
+<p><strong>What to expect.</strong></p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">what you see</span><button class="copy">Copy</button></div>
+<pre><code>10:40:25 INFO  preview    https://preview.tun.example.com  -&gt;  127.0.0.1:3000  (requires tunnel_key cookie)</code></pre>
+</div>
+<p>Opening <code>https://preview.tun.example.com</code> now shows only the word "Unauthorized". Each person has to
+add the cookie once per browser. On that "Unauthorized" page, open the developer tools (F12), go to
+the Console, and run:</p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">in the browser console</span><button class="copy">Copy</button></div>
+<pre><code>document.cookie = "tunnel_key=PASTE_THE_SECRET; path=/; max-age=2592000; secure; samesite=lax"; location.reload()</code></pre>
+</div>
+<p>The page reloads and the site appears. It keeps working in that browser for up to 30 days (<code>max-age</code>
+is in seconds); Safari may drop it after 7. Chrome may ask you to type <code>allow pasting</code> first.</p>
+<p>To test without a browser:</p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">from anywhere</span><button class="copy">Copy</button></div>
+<pre><code>curl -i https://preview.tun.example.com/ -b "tunnel_key=PASTE_THE_SECRET"</code></pre>
+</div>
+<p><strong>How it works.</strong> The browser stores the cookie for <code>preview.tun.example.com</code> and sends it with every
+request to that address, including images, scripts and WebSockets. The agent checks it on your laptop,
+exactly as in example 16, and passes the request on unchanged.</p>
+<p><strong>To let in both browsers and scripts</strong>, set both on the same tunnel. A request needs only <strong>one</strong> of
+them:</p>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">example</span><button class="copy">Copy</button></div>
+<pre><code>    require_header: "x-tunnel-key: SECRET_FOR_SCRIPTS"
+    require_cookie: "tunnel_key=SECRET_FOR_BROWSERS"</code></pre>
+</div>
+<div class="cmd">
+<div class="cmd-head"><span class="loc">what you see</span><button class="copy">Copy</button></div>
+<pre><code>10:40:25 INFO  preview    https://preview.tun.example.com  -&gt;  127.0.0.1:3000  (requires x-tunnel-key header or tunnel_key cookie)</code></pre>
+</div>
+<p><strong>If it goes wrong.</strong></p>
+<div class="tw"><table>
+<thead><tr><th>You see</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td>Still "Unauthorized" after adding the cookie</td><td>The value differs, or you ran the command on a different address. Check it under Application, Cookies in the developer tools</td></tr>
+<tr><td>It worked, then stopped</td><td>The cookie expired or was cleared, or you changed the secret. Add it again</td></tr>
+<tr><td>Works in one browser only</td><td>Each browser and private window keeps its own cookies</td></tr>
+</tbody></table></div>
+<p><strong>Good to know.</strong> Everyone shares one secret, so to remove one person you change it for all. Scripts on
+your own site can read the cookie. If you need real user accounts, put a login in the app itself.</p>
+</details>
     </section>
 
     <section id="ops">
@@ -1983,6 +2140,14 @@ nc -zv tunnel.example.com 443</code></pre>
         <summary>Invalid Host header, or a blank page from a dev server</summary>
         <p>Vite, webpack-dev-server and Angular reject unfamiliar <code>Host</code> values. Add
         <code>--rewrite-host</code>, or <code>rewrite_host: true</code> in the config.</p>
+      </details>
+
+      <details>
+        <summary><code>401 Unauthorized</code> with the body "Unauthorized"</summary>
+        <p>If the agent logs <code>rejected, missing or wrong ...</code>, the tunnel has
+        <code>require_header</code> or <code>require_cookie</code> set and the request didn't carry
+        it. If the agent logs nothing,
+        the 401 comes from your own service.</p>
       </details>
 
       <details>

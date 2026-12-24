@@ -252,6 +252,11 @@ map $http_upgrade $connection_upgrade { default upgrade; '' close; }
 Vite, webpack-dev-server and Angular reject unfamiliar `Host` values. Add `--rewrite-host`
 (or `rewrite_host: true`).
 
+### `401 Unauthorized` with the body "Unauthorized"
+
+If the agent logs `rejected, missing or wrong ...`, the tunnel has `require_header` or
+`require_cookie` set and the request didn't carry it. If the agent logs nothing, the 401 comes from your own service.
+
 ### TCP tunnel registers but connections hang
 
 Almost always the security group:

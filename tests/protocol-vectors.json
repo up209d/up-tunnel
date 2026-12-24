@@ -139,5 +139,36 @@
       "in": "GET / HTTP/1.0\r\nAccept: */*\r\n\r\n",
       "out": "GET / HTTP/1.0\r\nAccept: */*\r\n\r\n"
     }
+  ],
+  "requireHeader": [
+    {"name": "exact match", "header": "X-Tunnel-Key: s3cret", "in": "GET / HTTP/1.1\r\nHost: a\r\nX-Tunnel-Key: s3cret\r\n\r\n", "allowed": true},
+    {"name": "name is case-insensitive", "header": "X-Tunnel-Key: s3cret", "in": "GET / HTTP/1.1\r\nHost: a\r\nx-tunnel-KEY: s3cret\r\n\r\n", "allowed": true},
+    {"name": "whitespace around the value", "header": "X-Tunnel-Key: s3cret", "in": "GET / HTTP/1.1\r\nHost: a\r\nX-Tunnel-Key:\t s3cret \r\n\r\n", "allowed": true},
+    {"name": "missing", "header": "X-Tunnel-Key: s3cret", "in": "GET / HTTP/1.1\r\nHost: a\r\n\r\n", "allowed": false},
+    {"name": "wrong value", "header": "X-Tunnel-Key: s3cret", "in": "GET / HTTP/1.1\r\nHost: a\r\nX-Tunnel-Key: nope\r\n\r\n", "allowed": false},
+    {"name": "value is case-sensitive", "header": "X-Tunnel-Key: s3cret", "in": "GET / HTTP/1.1\r\nHost: a\r\nX-Tunnel-Key: S3cret\r\n\r\n", "allowed": false},
+    {"name": "value only a prefix", "header": "X-Tunnel-Key: s3cret", "in": "GET / HTTP/1.1\r\nHost: a\r\nX-Tunnel-Key: s3cre\r\n\r\n", "allowed": false},
+    {"name": "value with extra text", "header": "X-Tunnel-Key: s3cret", "in": "GET / HTTP/1.1\r\nHost: a\r\nX-Tunnel-Key: s3cret2\r\n\r\n", "allowed": false},
+    {"name": "space before the colon", "header": "X-Tunnel-Key: s3cret", "in": "GET / HTTP/1.1\r\nHost: a\r\nX-Tunnel-Key : s3cret\r\n\r\n", "allowed": false},
+    {"name": "inside another header's value", "header": "X-Tunnel-Key: s3cret", "in": "GET / HTTP/1.1\r\nHost: a\r\nX-Other: X-Tunnel-Key: s3cret\r\n\r\n", "allowed": false},
+    {"name": "in the body only", "header": "X-Tunnel-Key: s3cret", "in": "POST / HTTP/1.1\r\nHost: a\r\n\r\nX-Tunnel-Key: s3cret\r\n\r\n", "allowed": false},
+    {"name": "in the request line", "header": "X-Tunnel-Key: s3cret", "in": "GET /X-Tunnel-Key: s3cret HTTP/1.1\r\nHost: a\r\n\r\n", "allowed": false},
+    {"name": "incomplete head", "header": "X-Tunnel-Key: s3cret", "in": "GET / HTTP/1.1\r\nHost: a\r\nX-Tunnel-Key: s3cret\r\n", "allowed": false}
+  ],
+  "requireCookie": [
+    {"name": "only cookie", "cookie": "tunnel_key=s3cret", "in": "GET / HTTP/1.1\r\nHost: a\r\nCookie: tunnel_key=s3cret\r\n\r\n", "allowed": true},
+    {"name": "among others", "cookie": "tunnel_key=s3cret", "in": "GET / HTTP/1.1\r\nHost: a\r\nCookie: a=1; tunnel_key=s3cret; b=2\r\n\r\n", "allowed": true},
+    {"name": "no space after the semicolon", "cookie": "tunnel_key=s3cret", "in": "GET / HTTP/1.1\r\nHost: a\r\nCookie: a=1;tunnel_key=s3cret\r\n\r\n", "allowed": true},
+    {"name": "names in any case", "cookie": "tunnel_key=s3cret", "in": "GET / HTTP/1.1\r\nHost: a\r\ncookie: Tunnel_KEY=s3cret\r\n\r\n", "allowed": true},
+    {"name": "second Cookie header", "cookie": "tunnel_key=s3cret", "in": "GET / HTTP/1.1\r\nHost: a\r\nCookie: a=1\r\nCookie: tunnel_key=s3cret\r\n\r\n", "allowed": true},
+    {"name": "stale duplicate first", "cookie": "tunnel_key=s3cret", "in": "GET / HTTP/1.1\r\nHost: a\r\nCookie: tunnel_key=old; tunnel_key=s3cret\r\n\r\n", "allowed": true},
+    {"name": "missing", "cookie": "tunnel_key=s3cret", "in": "GET / HTTP/1.1\r\nHost: a\r\n\r\n", "allowed": false},
+    {"name": "wrong value", "cookie": "tunnel_key=s3cret", "in": "GET / HTTP/1.1\r\nHost: a\r\nCookie: tunnel_key=nope\r\n\r\n", "allowed": false},
+    {"name": "value is case-sensitive", "cookie": "tunnel_key=s3cret", "in": "GET / HTTP/1.1\r\nHost: a\r\nCookie: tunnel_key=S3cret\r\n\r\n", "allowed": false},
+    {"name": "value with extra text", "cookie": "tunnel_key=s3cret", "in": "GET / HTTP/1.1\r\nHost: a\r\nCookie: tunnel_key=s3cret2\r\n\r\n", "allowed": false},
+    {"name": "name only a suffix", "cookie": "tunnel_key=s3cret", "in": "GET / HTTP/1.1\r\nHost: a\r\nCookie: xtunnel_key=s3cret\r\n\r\n", "allowed": false},
+    {"name": "inside another cookie's value", "cookie": "tunnel_key=s3cret", "in": "GET / HTTP/1.1\r\nHost: a\r\nCookie: a=tunnel_key=s3cret\r\n\r\n", "allowed": false},
+    {"name": "in another header", "cookie": "tunnel_key=s3cret", "in": "GET / HTTP/1.1\r\nHost: a\r\nX-Cookie: tunnel_key=s3cret\r\n\r\n", "allowed": false},
+    {"name": "in the body only", "cookie": "tunnel_key=s3cret", "in": "POST / HTTP/1.1\r\nHost: a\r\n\r\nCookie: tunnel_key=s3cret\r\n\r\n", "allowed": false}
   ]
 }

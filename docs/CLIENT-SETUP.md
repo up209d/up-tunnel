@@ -129,7 +129,7 @@ Open that URL from your phone. Ctrl-C stops the agent and releases the subdomain
 ## Command reference
 
 ```bash
-uptunnel http <port|host:port> --subdomain <name> [--rewrite-host]
+uptunnel http <port|host:port> --subdomain <name> [--rewrite-host] [--require-header <h>] [--require-cookie <c>]
 uptunnel tcp  <port|host:port> [--subdomain <name>] [--remote-port <n>]
 uptunnel [--config up.yaml]              # run everything in the config file
 ```
@@ -142,6 +142,8 @@ uptunnel [--config up.yaml]              # run everything in the config file
 | `--subdomain NAME` | becomes `NAME.tun.example.com`. Required for `http`; optional for `tcp`, which is then reached at `NAME.tun.example.com:PORT` instead of `tunnel.example.com:PORT` |
 | `--remote-port N` | preferred public port for `tcp`; server picks one if omitted |
 | `--rewrite-host` | rewrite `Host` to the local target — needed by Vite, webpack, Angular |
+| `--require-header "NAME: VALUE"` | `http` only: the agent answers 401 unless the request carries this exact header. `require_header` in a config file |
+| `--require-cookie "NAME=VALUE"` | the same check with a cookie, for browsers. With both set, either one is enough. `require_cookie` in a config file |
 | `--insecure` | skip TLS verification (self-signed certs only) |
 | `-v` | debug logging |
 | `-vv` | *(Python only)* plus raw WebSocket frames |

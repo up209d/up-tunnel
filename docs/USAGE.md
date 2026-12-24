@@ -28,6 +28,29 @@ uptunnel http 5173 --subdomain demo --rewrite-host
 The flag makes the agent rewrite `Host:` to `127.0.0.1:5173` on the way to the local server.
 The visitor's browser is unaffected.
 
+## Require a secret header or cookie
+
+Only let through requests that carry a header you choose. The agent checks it on your device and
+answers everything else with a 401, so those requests never reach your service:
+
+```bash
+uptunnel http 3000 --subdomain api-dev --require-header "x-tunnel-key: my-secret"
+curl https://api-dev.tun.example.com/ -H "x-tunnel-key: my-secret"
+```
+
+In a config file, set `require_header: "x-tunnel-key: my-secret"` on the tunnel. It works for `http`
+tunnels only, and suits scripts and APIs.
+
+Browsers can't add a header to a page visit, but they do send cookies:
+
+```bash
+uptunnel http 3000 --subdomain preview --require-cookie "tunnel_key=my-secret"
+```
+
+In a config file, that's `require_cookie: "tunnel_key=my-secret"`. If a tunnel has both, a request
+needs only one of them. Names match in any case; the secret must match exactly. See examples 16 and 17
+in [EXAMPLES.md](EXAMPLES.md), including how to add the cookie to a browser.
+
 ## Receive a webhook
 
 Stripe, GitHub and Twilio need a public HTTPS URL that they can reach:

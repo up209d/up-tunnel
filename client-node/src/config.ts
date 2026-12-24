@@ -17,6 +17,30 @@ export interface TunnelSpec {
    * Angular reject requests whose Host they don't recognise.
    */
   rewriteHost?: boolean;
+  /**
+   * Requests without this exact header get a 401 from the agent and never reach the
+   * local service. http only.
+   */
+  requireHeader?: RequiredPair;
+  /**
+   * The same check for browsers, which can send a cookie but not a custom header. With both
+   * set, either one lets a request in.
+   */
+  requireCookie?: RequiredPair;
+}
+
+/** `name` is lowercase and matches in any case; `value` is the secret and matches exactly. */
+export interface RequiredPair {
+  name: string;
+  value: string;
+}
+
+/** What a tunnel demands of each request, for logs. Null when it is open to everyone. */
+export function guardLabel(spec: TunnelSpec): string | null {
+  const parts: string[] = [];
+  if (spec.requireHeader) parts.push(`${spec.requireHeader.name} header`);
+  if (spec.requireCookie) parts.push(`${spec.requireCookie.name} cookie`);
+  return parts.length > 0 ? parts.join(" or ") : null;
 }
 
 export interface AgentConfig {
@@ -122,6 +146,50 @@ export function parseTarget(value: string | number, defaultHost = "127.0.0.1"): 
   return [text.slice(0, colon) || defaultHost, requirePort(text.slice(colon + 1))];
 }
 
+/**
+ * Parses `Name: value`. Throws on anything doubtful: a rule that is silently dropped or
+ * can never match is worse than an agent that refuses to start.
+ */
+export function parseRequiredHeader(input: unknown): RequiredPair {
+  const text = typeof input === "string" ? input : "";
+  const colon = text.indexOf(":");
+  const name = text.slice(0, Math.max(colon, 0)).trim().toLowerCase();
+  const value = text.slice(colon + 1).trim();
+  // The message leaves the input out, since it holds a secret.
+  if (!name || !value) throw new ConfigError(`the required header must look like "Name: value"`);
+  // Underscores are legal in HTTP, but nginx drops such headers by default.
+  if (!/^[A-Za-z0-9-]+$/.test(name)) {
+    throw new ConfigError(
+      `required header name ${JSON.stringify(name)} may only contain letters, digits and dashes`,
+    );
+  }
+  if (!/^[\x20-\x7e]+$/.test(value)) {
+    throw new ConfigError(`the value of required header ${name} must be printable ASCII`);
+  }
+  return { name, value };
+}
+
+/** Parses `name=value`, with the same strictness as parseRequiredHeader. */
+export function parseRequiredCookie(input: unknown): RequiredPair {
+  const text = typeof input === "string" ? input : "";
+  const eq = text.indexOf("=");
+  const name = text.slice(0, Math.max(eq, 0)).trim().toLowerCase();
+  const value = text.slice(eq + 1).trim();
+  if (!name || !value) throw new ConfigError(`the required cookie must look like "name=value"`);
+  if (!/^[a-z0-9_-]+$/.test(name)) {
+    throw new ConfigError(
+      `required cookie name ${JSON.stringify(name)} may only contain letters, digits, dashes and underscores`,
+    );
+  }
+  // Anything else can't be stored in a cookie as is, so it would never match.
+  if (!/^[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]+$/.test(value)) {
+    throw new ConfigError(
+      `the value of required cookie ${name} can't contain spaces, quotes, commas, semicolons or backslashes`,
+    );
+  }
+  return { name, value };
+}
+
 function requirePort(text: string): number {
   const port = Number.parseInt(text, 10);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -213,6 +281,19 @@ export function specsFromConfig(raw: Record<string, unknown>): TunnelSpec[] {
       spec.remotePort = requirePort(String(remote));
     }
     if (e.rewrite_host ?? e.rewriteHost) spec.rewriteHost = true;
+    // Tested by presence, so an empty value is an error rather than an open tunnel.
+    if ("require_header" in e || "requireHeader" in e) {
+      if (kind !== "http") {
+        throw new ConfigError(`tunnels[${i}] (${name}): require_header only works with kind http`);
+      }
+      spec.requireHeader = parseRequiredHeader(e.require_header ?? e.requireHeader);
+    }
+    if ("require_cookie" in e || "requireCookie" in e) {
+      if (kind !== "http") {
+        throw new ConfigError(`tunnels[${i}] (${name}): require_cookie only works with kind http`);
+      }
+      spec.requireCookie = parseRequiredCookie(e.require_cookie ?? e.requireCookie);
+    }
     return spec;
   });
 }

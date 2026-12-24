@@ -13,7 +13,8 @@ import {
   encodeStreamOnly,
   streamFrameJson,
 } from "../src/protocol.js";
-import { rewriteHostHeader } from "../src/stream.js";
+import { hasRequiredCookie, hasRequiredHeader, rewriteHostHeader } from "../src/stream.js";
+import { parseRequiredCookie, parseRequiredHeader, specsFromConfig } from "../src/config.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const vectors = JSON.parse(
@@ -113,4 +114,47 @@ test("host rewriting never corrupts non-ASCII body bytes", () => {
   const out = rewriteHostHeader(head, "127.0.0.1:3000");
   assert.deepEqual(out.subarray(out.length - 5), Buffer.from([0x00, 0xff, 0xc3, 0x28, 0x80]));
   assert.ok(out.toString("latin1").includes("Host: 127.0.0.1:3000\r\n"));
+});
+
+test("required-header matching agrees with the shared vectors", () => {
+  for (const v of vectors.requireHeader) {
+    const got = hasRequiredHeader(Buffer.from(v.in, "latin1"), parseRequiredHeader(v.header));
+    assert.equal(got, v.allowed, v.name);
+  }
+});
+
+test("a doubtful required header is a config error, never an open tunnel", () => {
+  for (const bad of ["", "X-Key", "X-Key:", ": v", "X_Key: v", "X Key: v", "X-Key: a\nb", null, 5]) {
+    assert.throws(() => parseRequiredHeader(bad), JSON.stringify(bad));
+    assert.throws(() =>
+      specsFromConfig({ tunnels: [{ subdomain: "a", target: 1, require_header: bad }] }),
+    );
+  }
+  assert.throws(() =>
+    specsFromConfig({ tunnels: [{ kind: "tcp", target: 22, require_header: "X-Key: v" }] }),
+  );
+});
+
+test("required-cookie matching agrees with the shared vectors", () => {
+  for (const v of vectors.requireCookie) {
+    const got = hasRequiredCookie(Buffer.from(v.in, "latin1"), parseRequiredCookie(v.cookie));
+    assert.equal(got, v.allowed, v.name);
+  }
+});
+
+test("a doubtful required cookie is a config error, never an open tunnel", () => {
+  for (const bad of ["", "k", "k=", "=v", "a b=v", "k=a b", "k=a;b", 'k="v"', null, 5]) {
+    assert.throws(() => parseRequiredCookie(bad), JSON.stringify(bad));
+    assert.throws(() =>
+      specsFromConfig({ tunnels: [{ subdomain: "a", target: 1, require_cookie: bad }] }),
+    );
+  }
+  assert.throws(() =>
+    specsFromConfig({ tunnels: [{ kind: "tcp", target: 22, require_cookie: "k=v" }] }),
+  );
+});
+
+test("names are lowercased, secrets are left alone", () => {
+  assert.deepEqual(parseRequiredHeader("X-Tunnel-Key: AbC"), { name: "x-tunnel-key", value: "AbC" });
+  assert.deepEqual(parseRequiredCookie("Tunnel_Key=AbC=="), { name: "tunnel_key", value: "AbC==" });
 });
