@@ -334,7 +334,7 @@ agent. Lower `STREAM_WINDOW` if many streams are open at once.
 
 ### The UI doesn't start
 
-`pm2 logs uptunnel-ui` names the setting. `UI_PASSWORD` needs at least 12 characters, and
+`pm2 logs uptunnel-ui` names the setting. `UI_PASSWORD` needs at least 6 characters, and
 `ADMIN_TOKEN` can't be empty.
 
 ### The password is right, but logging in is refused

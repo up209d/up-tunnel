@@ -8,7 +8,7 @@ export interface UiConfig {
   adminToken: string;
 }
 
-const MIN_PASSWORD = 12;
+const MIN_PASSWORD = 6;
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): UiConfig {
   const problems: string[] = [];

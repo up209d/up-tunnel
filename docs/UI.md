@@ -302,7 +302,7 @@ None of this stops `git add -f`.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `UI_PASSWORD` | required | Login password, at least 12 characters |
+| `UI_PASSWORD` | required | Login password, at least 6 characters |
 | `ADMIN_TOKEN` | required | The same value as in `server/.env` |
 | `UI_ORIGIN` | `http://localhost:8083` | Every address the UI is opened at, separated by commas |
 | `UI_HOST` | `127.0.0.1` | Address to listen on |

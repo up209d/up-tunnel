@@ -2494,7 +2494,7 @@ None of this stops <code>git add -f</code>.</p>
 <div class="tw"><table>
 <thead><tr><th>Variable</th><th>Default</th><th>Meaning</th></tr></thead>
 <tbody>
-<tr><td><code>UI_PASSWORD</code></td><td>required</td><td>Login password, at least 12 characters</td></tr>
+<tr><td><code>UI_PASSWORD</code></td><td>required</td><td>Login password, at least 6 characters</td></tr>
 <tr><td><code>ADMIN_TOKEN</code></td><td>required</td><td>The same value as in <code>server/.env</code></td></tr>
 <tr><td><code>UI_ORIGIN</code></td><td><code>http://localhost:8083</code></td><td>Every address the UI is opened at, separated by commas</td></tr>
 <tr><td><code>UI_HOST</code></td><td><code>127.0.0.1</code></td><td>Address to listen on</td></tr>
@@ -2798,7 +2798,7 @@ nc -zv tunnel.example.com 20022   <span class="c"># from outside</span></code></
 <h3>Web UI problems</h3>
 <details>
 <summary>The UI doesn't start</summary>
-<p><code>pm2 logs uptunnel-ui</code> names the setting. <code>UI_PASSWORD</code> needs at least 12 characters, and
+<p><code>pm2 logs uptunnel-ui</code> names the setting. <code>UI_PASSWORD</code> needs at least 6 characters, and
 <code>ADMIN_TOKEN</code> can't be empty.</p>
 </details>
 <details>
