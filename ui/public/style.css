@@ -131,6 +131,7 @@ a.tile:hover { transform: translateY(-2px); box-shadow: var(--shadow), 0 0 0 1px
 .dot { width: 9px; height: 9px; margin: 0 2px; border-radius: 50%; background: var(--c, var(--off)); box-shadow: 0 0 10px var(--c); animation: pulse 2.6s ease-in-out infinite; }
 .stale .dot { animation: none; box-shadow: none; }
 .tag { display: inline-block; padding: 1px 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--hover); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.tag.local { color: var(--bad); font-weight: 800; border-color: color-mix(in srgb, var(--bad) 45%, transparent); background: color-mix(in srgb, var(--bad) 14%, transparent); }
 
 /* ---- tables ------------------------------------------------------------------ */
 .scroll { overflow-x: auto; border-radius: inherit; }

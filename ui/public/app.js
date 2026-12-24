@@ -110,7 +110,7 @@ function tunnelTable(tunnels, withDevice = true) {
   return h("div.scroll", null, h("table.stack", null,
     headRow(...["Address", "Status", withDevice && "Device", "Forwards to", "Connections", "Traffic"].filter(Boolean), ""),
     h("tbody", null, tunnels.map((t) => h("tr", { "data-key": t.key },
-      lead(address(t), h("div.sub", null, t.kind === "http" ? "Website" : "TCP port", t.localOnly ? [" ", h("span.tag", null, "Local only")] : null)),
+      lead(address(t), h("div.sub", null, t.kind === "http" ? "Website" : "TCP port", t.localOnly ? [" ", h("span.tag.local", null, "Local only")] : null)),
       h("td", { "data-label": "Status" }, h("div", null, tunnelStatus(t), t.online ? null : h("div.sub", null, "device offline"))),
       withDevice ? td("Device", h("a.name", { href: devicePath({ key: keyOf(t.token, t.device) }) }, t.device)) : null,
       td("Forwards to", h("span.mono", null, t.target)),
